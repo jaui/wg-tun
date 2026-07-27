@@ -155,9 +155,18 @@ class WstunnelProcess(private val context: Context) {
             val cmdline = runCatching { File(entry, "cmdline").readBytes() }.getOrNull() ?: continue
             if (cmdline.isEmpty()) continue
 
-            // /proc/<pid>/cmdline separates arguments with NUL bytes.
-            val command = String(cmdline).substringBefore(NUL)
-            if (command != binaryPath) continue
+            // /proc/<pid>/cmdline separates arguments with NUL bytes. Match the binary against
+            // *any* argument rather than just argv[0]: under the emulator's ARM translation,
+            // binfmt_misc puts the translator in argv[0] and our binary only shows up further
+            // along, e.g.
+            //   /system/bin/ndk_translation_program_runner_binfmt_misc_arm64
+            //   /data/app/.../lib/arm64/libwstunnel.so   <- argv[1]
+            //   /data/app/.../lib/arm64/libwstunnel.so   <- argv[2], the real argv[0]
+            // Comparing argv[0] alone silently finds nothing there. Exact per-argument equality
+            // keeps this precise, and /proc is mounted with hidepid so only our own UID is
+            // visible anyway.
+            val arguments = String(cmdline).split(NUL)
+            if (arguments.none { it == binaryPath }) continue
 
             LogBuffer.appendInternal("killing orphaned wstunnel (pid $pid)")
             runCatching { android.os.Process.killProcess(pid) }

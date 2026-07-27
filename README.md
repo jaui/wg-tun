@@ -37,6 +37,52 @@ eventually kill the transport in the background.
 Requires JDK 17+ (JDK 21 is used here) and an Android SDK with platform 37.
 Gradle, AGP and Kotlin versions are pinned in [gradle/libs.versions.toml](gradle/libs.versions.toml).
 
+## Tests
+
+```powershell
+.\gradlew.bat :app:testDebugUnitTest          # JVM: unit tests + Compose UI tests via Robolectric
+.\gradlew.bat :app:connectedDebugAndroidTest  # same UI tests on a device or emulator
+```
+
+The Compose UI tests live in `app/src/sharedTest/java` and are compiled into **both** variants,
+so one body of tests covers the fast JVM loop and the real runtime. Note that with AGP 9 the
+shared directory has to be wired up via `sourceSets[...].kotlin.srcDir` — hanging it off `.java`
+is accepted silently but the tests then never run.
+
+## Emulator
+
+The app is arm64-only, but x86_64 system images from API 30 onward ship ARM binary translation
+(`libndk_translation`, hooked in through `binfmt_misc`), which covers executables and not just
+shared objects. Verified on `system-images;android-36;google_apis;x86_64`: the arm64-only APK
+installs, and `libwstunnel.so --version` prints `wstunnel-cli 10.6.2`.
+
+One consequence worth knowing, because it silently broke orphan cleanup: under translation
+`binfmt_misc` rewrites the command line, so `/proc/<pid>/cmdline` starts with the translator
+and the real binary only appears in later arguments:
+
+```
+/system/bin/ndk_translation_program_runner_binfmt_misc_arm64
+/data/app/.../lib/arm64/libwstunnel.so      <- argv[1]
+/data/app/.../lib/arm64/libwstunnel.so      <- argv[2], the real argv[0]
+client ...
+```
+
+`WstunnelProcess.killOrphans` therefore matches the binary against every argument, not just
+`argv[0]`.
+
+```powershell
+$sdk = "$env:LOCALAPPDATA\Android\Sdk"
+& "$sdk\cmdline-tools\latest\bin\avdmanager.bat" create avd -n wgtun-api36 `
+    -k "system-images;android-36;google_apis;x86_64" -d pixel_7
+& "$sdk\emulator\emulator.exe" -avd wgtun-api36
+```
+
+Confirm the image really advertises the ABI before trusting a result:
+
+```powershell
+adb shell getprop ro.product.cpu.abilist   # must contain arm64-v8a
+```
+
 ## The wstunnel binary
 
 `app/src/main/jniLibs/arm64-v8a/libwstunnel.so` is the upstream **v10.6.2** `android_arm64`
