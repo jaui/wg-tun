@@ -1,0 +1,404 @@
+package com.github.jaui.wgtun.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.github.jaui.wgtun.data.SettingsRepository
+import com.github.jaui.wgtun.service.TunnelService
+import com.github.jaui.wgtun.tunnel.LogBuffer
+import com.github.jaui.wgtun.tunnel.TunnelState
+import com.github.jaui.wgtun.tunnel.WstunnelConfig
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MainScreen() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val repository = remember { SettingsRepository(context) }
+
+    val state by TunnelService.state.collectAsStateWithLifecycle()
+    val lastError by TunnelService.lastError.collectAsStateWithLifecycle()
+    val logLines by LogBuffer.snapshot.collectAsStateWithLifecycle()
+
+    var form by remember { mutableStateOf<FormState?>(null) }
+
+    // Load persisted settings once; afterwards the form is the source of truth so that typing
+    // is not fought by the flow emitting on every save.
+    LaunchedEffect(Unit) {
+        form = FormState.from(repository.current())
+    }
+
+    Scaffold(
+        topBar = { TopAppBar(title = { Text("wg-tun") }) },
+    ) { padding ->
+        val current = form
+        if (current == null) {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(padding),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) { CircularProgressIndicator() }
+            return@Scaffold
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            StatusCard(state = state, error = lastError)
+
+            SettingsCard(
+                form = current,
+                enabled = !state.isActive,
+                onChange = { form = it },
+            )
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(
+                    onClick = {
+                        scope.launch {
+                            repository.save(current.toConfig())
+                            TunnelService.start(context)
+                        }
+                    },
+                    enabled = !state.isActive && !state.isBusy,
+                ) { Text("Start") }
+
+                OutlinedButton(
+                    onClick = { TunnelService.stop(context) },
+                    enabled = state.isActive,
+                ) { Text("Stop") }
+            }
+
+            BatteryOptimisationHint(context)
+
+            LogCard(lines = logLines)
+        }
+    }
+}
+
+@Composable
+private fun StatusCard(state: TunnelState, error: String?) {
+    val (label, tint) = when (state) {
+        TunnelState.IDLE -> "Idle" to MaterialTheme.colorScheme.outline
+        TunnelState.STARTING -> "Starting" to MaterialTheme.colorScheme.tertiary
+        TunnelState.RUNNING -> "Running" to MaterialTheme.colorScheme.primary
+        TunnelState.STOPPING -> "Stopping" to MaterialTheme.colorScheme.tertiary
+        TunnelState.FAILED -> "Failed" to MaterialTheme.colorScheme.error
+    }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AssistChip(
+                    onClick = {},
+                    label = { Text(label) },
+                    colors = AssistChipDefaults.assistChipColors(labelColor = tint),
+                )
+                if (state.isBusy) {
+                    Spacer(Modifier.width(12.dp))
+                    CircularProgressIndicator(Modifier.height(18.dp).width(18.dp), strokeWidth = 2.dp)
+                }
+            }
+            Text(
+                text = "wstunnel transport for the official WireGuard app. " +
+                    "Point the tunnel's Endpoint at 127.0.0.1 and set MTU 1280.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (error != null) {
+                Text(
+                    text = error,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsCard(form: FormState, enabled: Boolean, onChange: (FormState) -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Server", style = MaterialTheme.typography.titleMedium)
+
+            OutlinedTextField(
+                value = form.serverUrl,
+                onValueChange = { onChange(form.copy(serverUrl = it.trim())) },
+                label = { Text("Server URL") },
+                placeholder = { Text("wss://example.org:443") },
+                singleLine = true,
+                enabled = enabled,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = form.pathPrefix,
+                onValueChange = { onChange(form.copy(pathPrefix = it.trim())) },
+                label = { Text("HTTP upgrade path prefix") },
+                supportingText = { Text("Shared secret; stays on this device.") },
+                singleLine = true,
+                enabled = enabled,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            HorizontalDivider()
+            Text("Forwarding", style = MaterialTheme.typography.titleMedium)
+
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                NumberField(
+                    value = form.localPort,
+                    onValueChange = { onChange(form.copy(localPort = it)) },
+                    label = "Local UDP port",
+                    enabled = enabled,
+                    modifier = Modifier.weight(1f),
+                )
+                NumberField(
+                    value = form.remotePort,
+                    onValueChange = { onChange(form.copy(remotePort = it)) },
+                    label = "Remote port",
+                    enabled = enabled,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            OutlinedTextField(
+                value = form.remoteHost,
+                onValueChange = { onChange(form.copy(remoteHost = it.trim())) },
+                label = { Text("Remote host (as seen by the server)") },
+                supportingText = {
+                    Text("Usually 127.0.0.1 -- the server runs with --restrict-to localhost:51820.")
+                },
+                singleLine = true,
+                enabled = enabled,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                NumberField(
+                    value = form.udpTimeoutSec,
+                    onValueChange = { onChange(form.copy(udpTimeoutSec = it)) },
+                    label = "UDP timeout (s)",
+                    enabled = enabled,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = form.rustLog,
+                    onValueChange = { onChange(form.copy(rustLog = it.trim())) },
+                    label = { Text("RUST_LOG") },
+                    singleLine = true,
+                    enabled = enabled,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NumberField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = { input -> onValueChange(input.filter { it.isDigit() }) },
+        label = { Text(label) },
+        singleLine = true,
+        enabled = enabled,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun BatteryOptimisationHint(context: Context) {
+    val powerManager = remember { context.getSystemService(PowerManager::class.java) }
+    var exempt by remember {
+        mutableStateOf(powerManager.isIgnoringBatteryOptimizations(context.packageName))
+    }
+
+    if (exempt) return
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+        ),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Battery optimisation is active", style = MaterialTheme.typography.titleSmall)
+            Text(
+                "Android may kill the tunnel in the background. Exempt the app to keep it up.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            OutlinedButton(onClick = {
+                @Suppress("BatteryLife")
+                val intent = Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:${context.packageName}"),
+                )
+                runCatching { context.startActivity(intent) }
+                exempt = powerManager.isIgnoringBatteryOptimizations(context.packageName)
+            }) { Text("Exempt app") }
+        }
+    }
+}
+
+@Composable
+private fun LogCard(lines: List<String>) {
+    val context = LocalContext.current
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(lines.size) {
+        if (lines.isNotEmpty()) listState.animateScrollToItem(lines.lastIndex)
+    }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Log", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                IconButton(onClick = {
+                    val clipboard = context.getSystemService(ClipboardManager::class.java)
+                    clipboard.setPrimaryClip(ClipData.newPlainText("wg-tun log", LogBuffer.asText()))
+                }) { Icon(Icons.Default.ContentCopy, contentDescription = "Copy log") }
+                IconButton(onClick = { LogBuffer.clear() }) {
+                    Icon(Icons.Default.DeleteSweep, contentDescription = "Clear log")
+                }
+            }
+
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(280.dp)
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                    .padding(8.dp),
+            ) {
+                if (lines.isEmpty()) {
+                    item {
+                        Text(
+                            "No output yet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.outline,
+                        )
+                    }
+                }
+                items(lines) { line ->
+                    Text(
+                        text = line,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        color = if (line.contains(" * ")) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            Color.Unspecified
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** String-backed mirror of [WstunnelConfig] so half-typed numbers do not blow up. */
+private data class FormState(
+    val serverUrl: String,
+    val pathPrefix: String,
+    val localPort: String,
+    val remoteHost: String,
+    val remotePort: String,
+    val udpTimeoutSec: String,
+    val rustLog: String,
+) {
+    fun toConfig() = WstunnelConfig(
+        serverUrl = serverUrl,
+        pathPrefix = pathPrefix,
+        localPort = localPort.toIntOrNull() ?: 0,
+        remoteHost = remoteHost,
+        remotePort = remotePort.toIntOrNull() ?: 0,
+        udpTimeoutSec = udpTimeoutSec.toIntOrNull() ?: 0,
+        rustLog = rustLog,
+    )
+
+    companion object {
+        fun from(config: WstunnelConfig) = FormState(
+            serverUrl = config.serverUrl,
+            pathPrefix = config.pathPrefix,
+            localPort = config.localPort.toString(),
+            remoteHost = config.remoteHost,
+            remotePort = config.remotePort.toString(),
+            udpTimeoutSec = config.udpTimeoutSec.toString(),
+            rustLog = config.rustLog,
+        )
+    }
+}
