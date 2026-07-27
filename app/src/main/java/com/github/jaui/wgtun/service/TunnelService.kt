@@ -170,12 +170,15 @@ class TunnelService : Service() {
         setState(TunnelState.FAILED, notify = true)
         scope.launch {
             wstunnel.stop()
-            stopForegroundAndSelf()
+            // Detach rather than remove: the notification carries the reason for the failure,
+            // and tearing it down with the service would leave the user with a tunnel that
+            // silently never came up.
+            stopForegroundAndSelf(keepNotification = true)
         }
     }
 
-    private fun stopForegroundAndSelf() {
-        stopForeground(STOP_FOREGROUND_REMOVE)
+    private fun stopForegroundAndSelf(keepNotification: Boolean = false) {
+        stopForeground(if (keepNotification) STOP_FOREGROUND_DETACH else STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 

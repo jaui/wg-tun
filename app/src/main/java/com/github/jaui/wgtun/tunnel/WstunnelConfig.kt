@@ -22,7 +22,7 @@ data class WstunnelConfig(
 ) {
     fun toArguments(): List<String> = listOf(
         "client",
-        "--http-upgrade-path-prefix", pathPrefix,
+        PATH_PREFIX_FLAG, pathPrefix,
         "-L", "udp://$localPort:$remoteHost:$remotePort?timeout_sec=$udpTimeoutSec",
         serverUrl,
     )
@@ -32,10 +32,16 @@ data class WstunnelConfig(
      * authenticates against the server, and logs get copied and pasted into bug reports, so
      * it never appears verbatim.
      */
-    fun toRedactedCommandLine(binaryName: String): String =
-        (listOf(binaryName) + toArguments()).joinToString(" ") { arg ->
-            if (arg == pathPrefix && arg.isNotEmpty()) "<path-prefix:${arg.length} chars>" else arg
+    fun toRedactedCommandLine(binaryName: String): String {
+        val args = toArguments().toMutableList()
+        // Redact by position, not by matching the value: a prefix that happens to equal a port
+        // or the host would otherwise blank out unrelated arguments and make the log misleading.
+        val flag = args.indexOf(PATH_PREFIX_FLAG)
+        if (flag >= 0 && flag + 1 < args.size) {
+            args[flag + 1] = "<path-prefix:${pathPrefix.length} chars>"
         }
+        return (listOf(binaryName) + args).joinToString(" ")
+    }
 
     /** Returns a human readable reason why this config cannot be used, or null if it is fine. */
     fun validationError(): String? = when {
@@ -57,6 +63,8 @@ data class WstunnelConfig(
     }
 
     companion object {
+        const val PATH_PREFIX_FLAG = "--http-upgrade-path-prefix"
+
         /**
          * Defaults matching the current Termux setup: wstunnel listens on 51820/udp locally and
          * the server forwards to its own loopback, because it runs with

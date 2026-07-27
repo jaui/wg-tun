@@ -50,6 +50,18 @@ class WstunnelConfigTest {
     }
 
     @Test
+    fun `redaction is positional and leaves colliding arguments alone`() {
+        // A prefix that happens to equal the local port must not blank out the port itself.
+        val collides = valid.copy(pathPrefix = "51820")
+        val redacted = collides.toRedactedCommandLine("libwstunnel.so")
+        assertTrue(redacted.contains("<path-prefix:5 chars>"))
+        assertTrue(
+            "the forwarding spec must survive redaction",
+            redacted.contains("udp://51820:127.0.0.1:51820?timeout_sec=0"),
+        )
+    }
+
+    @Test
     fun `a complete config validates`() {
         assertNull(valid.validationError())
     }

@@ -52,12 +52,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.github.jaui.wgtun.data.SettingsRepository
 import com.github.jaui.wgtun.service.TunnelService
@@ -142,7 +145,7 @@ fun MainScreen() {
 }
 
 @Composable
-private fun StatusCard(state: TunnelState, error: String?) {
+internal fun StatusCard(state: TunnelState, error: String?) {
     val (label, tint) = when (state) {
         TunnelState.IDLE -> "Idle" to MaterialTheme.colorScheme.outline
         TunnelState.STARTING -> "Starting" to MaterialTheme.colorScheme.tertiary
@@ -181,7 +184,7 @@ private fun StatusCard(state: TunnelState, error: String?) {
 }
 
 @Composable
-private fun SettingsCard(form: FormState, enabled: Boolean, onChange: (FormState) -> Unit) {
+internal fun SettingsCard(form: FormState, enabled: Boolean, onChange: (FormState) -> Unit) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Server", style = MaterialTheme.typography.titleMedium)
@@ -193,7 +196,7 @@ private fun SettingsCard(form: FormState, enabled: Boolean, onChange: (FormState
                 placeholder = { Text("wss://example.org:443") },
                 singleLine = true,
                 enabled = enabled,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().testTag(TAG_SERVER_URL),
             )
             OutlinedTextField(
                 value = form.pathPrefix,
@@ -203,7 +206,10 @@ private fun SettingsCard(form: FormState, enabled: Boolean, onChange: (FormState
                 singleLine = true,
                 enabled = enabled,
                 visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth(),
+                // Password keyboard type as well as the masking: it keeps the secret out of
+                // the keyboard's suggestion and autocorrect dictionaries.
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                modifier = Modifier.fillMaxWidth().testTag(TAG_PATH_PREFIX),
             )
 
             HorizontalDivider()
@@ -215,14 +221,14 @@ private fun SettingsCard(form: FormState, enabled: Boolean, onChange: (FormState
                     onValueChange = { onChange(form.copy(localPort = it)) },
                     label = "Local UDP port",
                     enabled = enabled,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).testTag(TAG_LOCAL_PORT),
                 )
                 NumberField(
                     value = form.remotePort,
                     onValueChange = { onChange(form.copy(remotePort = it)) },
                     label = "Remote port",
                     enabled = enabled,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).testTag(TAG_REMOTE_PORT),
                 )
             }
             OutlinedTextField(
@@ -234,7 +240,7 @@ private fun SettingsCard(form: FormState, enabled: Boolean, onChange: (FormState
                 },
                 singleLine = true,
                 enabled = enabled,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().testTag(TAG_REMOTE_HOST),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 NumberField(
@@ -283,6 +289,10 @@ private fun BatteryOptimisationHint(context: Context) {
         mutableStateOf(powerManager.isIgnoringBatteryOptimizations(context.packageName))
     }
 
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        exempt = powerManager.isIgnoringBatteryOptimizations(context.packageName)
+    }
+
     if (exempt) return
 
     Card(
@@ -311,7 +321,7 @@ private fun BatteryOptimisationHint(context: Context) {
 }
 
 @Composable
-private fun LogCard(lines: List<String>) {
+internal fun LogCard(lines: List<String>) {
     val context = LocalContext.current
     val listState = rememberLazyListState()
 
@@ -370,8 +380,16 @@ private fun LogCard(lines: List<String>) {
     }
 }
 
+// Test tags, so UI tests can address fields unambiguously -- several of them legitimately
+// hold the same text (both ports default to 51820).
+internal const val TAG_SERVER_URL = "field:serverUrl"
+internal const val TAG_PATH_PREFIX = "field:pathPrefix"
+internal const val TAG_LOCAL_PORT = "field:localPort"
+internal const val TAG_REMOTE_PORT = "field:remotePort"
+internal const val TAG_REMOTE_HOST = "field:remoteHost"
+
 /** String-backed mirror of [WstunnelConfig] so half-typed numbers do not blow up. */
-private data class FormState(
+internal data class FormState(
     val serverUrl: String,
     val pathPrefix: String,
     val localPort: String,

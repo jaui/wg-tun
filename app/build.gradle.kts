@@ -14,6 +14,7 @@ android {
         targetSdk = libs.versions.targetSdk.get().toInt()
         versionCode = 1
         versionName = "0.1.0-phase1"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // Upstream wstunnel only publishes an android_arm64 build, and this is the only ABI
         // we ship a binary for. The filter also keeps the WireGuard AAR (phase 2) from
@@ -52,6 +53,20 @@ android {
         compose = true
     }
 
+    // The Compose UI tests live in src/sharedTest and are compiled into both variants: on the
+    // JVM through Robolectric for the fast loop, and as instrumented tests on a real device or
+    // emulator. One body of tests, two execution environments.
+    sourceSets {
+        getByName("test").kotlin.srcDir("src/sharedTest/java")
+        getByName("androidTest").kotlin.srcDir("src/sharedTest/java")
+    }
+
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+        }
+    }
+
     lint {
         // Upstream wstunnel publishes an android_arm64 build only, so there is no x86_64
         // binary to ship. Nothing to act on until we cross-compile it ourselves.
@@ -80,4 +95,16 @@ dependencies {
     implementation(libs.wireguard.tunnel)
 
     testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.test.ext.junit)
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation(libs.androidx.compose.ui.test.junit4)
+
+    androidTestImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(platform(libs.androidx.compose.bom))
+    androidTestImplementation(libs.androidx.compose.ui.test.junit4)
+
+    // Supplies the empty activity that createComposeRule() hosts the composable in.
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
 }
