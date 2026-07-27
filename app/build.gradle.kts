@@ -51,6 +51,14 @@ android {
     buildFeatures {
         compose = true
     }
+
+    lint {
+        // Upstream wstunnel publishes an android_arm64 build only, so there is no x86_64
+        // binary to ship. Nothing to act on until we cross-compile it ourselves.
+        disable += "ChromeOsAbiSupport"
+        warningsAsErrors = false
+        abortOnError = true
+    }
 }
 
 dependencies {
@@ -70,4 +78,6 @@ dependencies {
 
     // Declared now so phase 2 does not start with a dependency-resolution surprise.
     implementation(libs.wireguard.tunnel)
+
+    testImplementation(libs.junit)
 }
