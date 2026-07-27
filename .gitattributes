@@ -1,0 +1,15 @@
+# Normalise line endings in the repo, check out native on Windows.
+* text=auto eol=lf
+
+# Never run EOL conversion over binaries. Without this, Git can silently
+# corrupt the wstunnel binary on a Windows checkout.
+*.so   binary
+*.jar  binary
+*.png  binary
+*.webp binary
+*.tar.gz binary
+
+# gradlew is a POSIX shell script and must keep LF even on Windows.
+gradlew text eol=lf
+# ...and its Windows counterpart must keep CRLF.
+*.bat text eol=crlf

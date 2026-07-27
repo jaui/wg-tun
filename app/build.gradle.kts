@@ -1,0 +1,73 @@
+// AGP 9 compiles Kotlin itself -- applying org.jetbrains.kotlin.android on top is rejected.
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
+}
+
+android {
+    namespace = "com.github.jaui.wgtun"
+    compileSdk = libs.versions.compileSdk.get().toInt()
+
+    defaultConfig {
+        applicationId = "com.github.jaui.wgtun"
+        minSdk = libs.versions.minSdk.get().toInt()
+        targetSdk = libs.versions.targetSdk.get().toInt()
+        versionCode = 1
+        versionName = "0.1.0-phase1"
+
+        // Upstream wstunnel only publishes an android_arm64 build, and this is the only ABI
+        // we ship a binary for. The filter also keeps the WireGuard AAR (phase 2) from
+        // dragging in .so files for ABIs we cannot serve anyway.
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
+    }
+
+    buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+        }
+        release {
+            isMinifyEnabled = false
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
+
+    // Without this the .so stays compressed inside the APK and is never unpacked to
+    // nativeLibraryDir -- which means there is no file for ProcessBuilder to execute.
+    // This is the authoritative setting; android:extractNativeLibs in the manifest is
+    // redundant and AGP warns about it.
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        compose = true
+    }
+}
+
+dependencies {
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.androidx.datastore.preferences)
+
+    implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.compose.ui)
+    implementation(libs.androidx.compose.ui.graphics)
+    implementation(libs.androidx.compose.ui.tooling.preview)
+    implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.compose.material.icons.extended)
+    debugImplementation(libs.androidx.compose.ui.tooling)
+
+    // Declared now so phase 2 does not start with a dependency-resolution surprise.
+    implementation(libs.wireguard.tunnel)
+}

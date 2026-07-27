@@ -1,0 +1,13 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- A shield (VPN) wrapped around a tunnel arch. -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,26L74,34V54C74,66.5 65.5,77.5 54,81C42.5,77.5 34,66.5 34,54V34L54,26ZM54,33.2L40,38.8V54C40,63.4 45.7,71.6 54,74.6C62.3,71.6 68,63.4 68,54V38.8L54,33.2Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M46,68V54C46,49.6 49.6,46 54,46C58.4,46 62,49.6 62,54V68H56V54C56,52.9 55.1,52 54,52C52.9,52 52,52.9 52,54V68H46Z" />
+</vector>
