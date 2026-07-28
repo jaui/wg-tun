@@ -98,7 +98,9 @@ class WstunnelProcess(private val context: Context) {
             BufferedReader(InputStreamReader(process.inputStream)).use { stream ->
                 while (true) {
                     val line = stream.readLine() ?: break
-                    LogBuffer.append(line)
+                    // wstunnel stamps every line with an RFC3339 timestamp that LogBuffer would
+                    // only repeat; on a phone that redundancy costs half the visible width.
+                    LogBuffer.append(AnsiCodes.dropLeadingTimestamp(line))
                     if (!ready.isCompleted && line.contains(READY_MARKER)) {
                         LogBuffer.appendInternal("local UDP listener is up")
                         ready.complete(Unit)

@@ -162,4 +162,18 @@ class MainScreenUiTest {
         }
         compose.onNodeWithText("12:00:00 * exec libwstunnel.so client").assertIsDisplayed()
     }
+
+    @Test
+    fun ansiEscapesAreRenderedAsStyleRatherThanText() {
+        val esc = Char(27)
+        compose.setContent {
+            WgTunTheme {
+                LogCard(lines = listOf("12:00:02   $esc[33m WARN$esc[0m dns fallback"))
+            }
+        }
+
+        // The semantics tree carries the AnnotatedString's text, so a passing match here means the
+        // escapes became styling instead of the garbage the log used to show.
+        compose.onNodeWithText("12:00:02    WARN dns fallback").assertIsDisplayed()
+    }
 }

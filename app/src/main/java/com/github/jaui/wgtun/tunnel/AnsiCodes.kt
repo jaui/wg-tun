@@ -33,29 +33,31 @@ data class AnsiSegment(val text: String, val style: AnsiStyle)
  * them beats stripping them: the colour is the only thing that makes a WARN stand out in a wall
  * of INFO lines.
  *
- * Deliberately free of Compose imports so that [LogBuffer] can strip with the very same parser
+ * Deliberately free of Compose imports, so that [LogBuffer] can strip with the very same parser
  * the UI paints with, and so the whole thing is testable as a plain JVM unit test.
  */
 object AnsiCodes {
 
-    private const val ESC = ''
-
-    /** Dropped from the payload alpha, i.e. how faint a `dim` run ends up. */
-    const val DIM_ALPHA = 0.6f
+    private val ESC = Char(27)
 
     /**
      * wstunnel's own RFC3339 timestamp, wrapped in the dim escapes `tracing-subscriber` puts
      * around it.
      *
      * The opening *and* closing escape run have to go together — dropping only the timestamp
-     * would leave a stray `ESC[0m` behind and un-dim nothing, while dropping only the opener
-     * would dim the rest of the line.
+     * would leave a stray `ESC[0m` behind, while dropping only the opener would dim the rest of
+     * the line.
      */
     private val LEADING_TIMESTAMP = Regex(
         "^(?:$ESC\\[[0-9;]*[A-Za-z])*" +
             "\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z" +
-            " *(?:$ESC\\[[0-9;]*[A-Za-z])* ?"
+            // Padding is only eaten as part of a closing escape run; on an uncoloured line it is
+            // the level's right-alignment and has to survive.
+            "(?: *(?:$ESC\\[[0-9;]*[A-Za-z])+)?" +
+            " ?"
     )
+
+    private val COLORS = AnsiColor.entries.toTypedArray()
 
     /**
      * Splits [line] into styled runs, discarding every escape sequence on the way.
@@ -91,10 +93,15 @@ object AnsiCodes {
                 i++
                 continue
             }
+            if (i + 1 >= line.length || line[i + 1] != '[') {
+                i++ // a lone ESC, or an escape we do not speak: drop it, keep the rest as text
+                continue
+            }
             val csi = csiAt(line, i)
             if (csi == null) {
-                i++ // stray or truncated escape: drop the ESC, keep whatever follows as text
-                continue
+                // The sequence runs off the end of the line, so its parameters were cut in half
+                // and there is nothing left worth showing.
+                break
             }
             flush() // the text collected so far still belongs to the outgoing style
             if (csi.final == 'm') style = style.applySgr(csi.params)
@@ -117,15 +124,22 @@ object AnsiCodes {
 
     private class Csi(val params: String, val final: Char, val end: Int)
 
-    /** Matches `ESC [ <params> <final>` at [start], or null if there is no complete sequence. */
+    /**
+     * Measures the CSI sequence starting at [start], where the caller has already established
+     * that `ESC [` sits there. Null means it ran off the end of the line.
+     *
+     * Parameter bytes (0x30-0x3F) and intermediate bytes (0x20-0x2F) are skipped per ECMA-48;
+     * whatever follows them terminates the sequence. Accepting any terminator rather than only a
+     * valid final byte keeps a malformed sequence from swallowing the log message behind it.
+     */
     private fun csiAt(line: String, start: Int): Csi? {
-        if (start + 1 >= line.length || line[start + 1] != '[') return null
         var i = start + 2
-        while (i < line.length && (line[i].isDigit() || line[i] == ';')) i++
+        val paramsStart = i
+        while (i < line.length && line[i] in '0'..'?') i++
+        val params = line.substring(paramsStart, i)
+        while (i < line.length && line[i] in ' '..'/') i++
         if (i >= line.length) return null
-        val final = line[i]
-        if (final !in '@'..'~') return null
-        return Csi(line.substring(start + 2, i), final, i + 1)
+        return Csi(params, line[i], i + 1)
     }
 
     private fun AnsiStyle.applySgr(params: String): AnsiStyle {
@@ -159,6 +173,4 @@ object AnsiCodes {
         }
         return style
     }
-
-    private val COLORS = AnsiColor.entries.toTypedArray()
 }

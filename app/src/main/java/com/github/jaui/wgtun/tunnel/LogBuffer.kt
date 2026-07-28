@@ -20,6 +20,14 @@ object LogBuffer {
 
     private const val CAPACITY = 1_000
 
+    /**
+     * Index of the marker character in a stored line, right after the `HH:mm:ss ` prefix.
+     *
+     * Public because the log view tints internal lines and needs to find the marker without
+     * searching the payload for it.
+     */
+    const val MARKER_COLUMN = 9
+
     private val lines = ArrayDeque<String>(CAPACITY)
     private val timestamp = SimpleDateFormat("HH:mm:ss", Locale.US)
 
@@ -47,6 +55,11 @@ object LogBuffer {
         }
     }
 
-    /** The whole buffer as one blob, for the "copy log" action. */
-    fun asText(): String = _snapshot.value.joinToString("\n")
+    /**
+     * The whole buffer as one blob, for the "copy log" action.
+     *
+     * Lines keep their ANSI escapes in the buffer so the UI can paint them, but this is the text
+     * that ends up in a bug report — where the escapes are noise, not colour.
+     */
+    fun asText(): String = _snapshot.value.joinToString("\n") { AnsiCodes.strip(it) }
 }
