@@ -8,6 +8,7 @@ plugins {
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
     alias(libs.plugins.room)
+    jacoco
 }
 
 room {
@@ -123,6 +124,10 @@ android {
         }
     }
 
+    buildTypes.getByName("debug") {
+        enableUnitTestCoverage = true
+    }
+
     lint {
         // Upstream wstunnel publishes an android_arm64 build only, so there is no x86_64
         // binary to ship. Nothing to act on until we cross-compile it ourselves.
@@ -146,6 +151,51 @@ val emulatorWstunnelBinary = tasks.register<Copy>("emulatorWstunnelBinary") {
 
 tasks.matching { it.name == "mergeDebugJniLibFolders" }.configureEach {
     dependsOn(emulatorWstunnelBinary)
+}
+
+/**
+ * Coverage of the JVM tests: `./gradlew :app:jacocoTestReport`.
+ *
+ * Generated code and UI scaffolding are excluded, because counting Room's generated DAO
+ * implementation or Compose's synthetic lambdas would inflate the number without saying
+ * anything about how well the app is tested.
+ */
+tasks.register<JacocoReport>("jacocoTestReport") {
+    dependsOn("testDebugUnitTest")
+    group = "verification"
+    description = "Coverage report for the JVM unit tests."
+
+    reports {
+        xml.required.set(true)
+        html.required.set(true)
+    }
+
+    val excludes = listOf(
+        "**/R.class", "**/R$*.class", "**/BuildConfig.*", "**/Manifest*.*",
+        // Room, Compose and Kotlin all emit classes nobody wrote.
+        "**/*_Impl*.*", "**/*_Factory.*", "**/ComposableSingletons*.*",
+        "**/*\$\$serializer.*", "**/*Kt\$*.*",
+        // Theme is declarative colour tables; a coverage number for it is noise.
+        "**/ui/Theme*.*",
+    )
+
+    // AGP 9 compiles Kotlin itself and writes to built_in_kotlinc, not the tmp/kotlin-classes
+    // path that every JaCoCo recipe still names. Pointing at the old one yields an empty report
+    // that looks like a build success.
+    classDirectories.setFrom(
+        files(
+            fileTree(layout.buildDirectory.dir("intermediates/built_in_kotlinc/debug/compileDebugKotlin/classes")) {
+                exclude(excludes)
+            },
+            fileTree(layout.buildDirectory.dir("intermediates/javac/debug/compileDebugJavaWithJavac/classes")) {
+                exclude(excludes)
+            },
+        )
+    )
+    sourceDirectories.setFrom(files("src/main/java"))
+    executionData.setFrom(
+        fileTree(layout.buildDirectory) { include("**/testDebugUnitTest.exec") }
+    )
 }
 
 dependencies {
