@@ -7,6 +7,8 @@ Useful where UDP is blocked but TCP 443 is not — a guest network, a hotel, a m
 filters. WireGuard's UDP is wrapped in a websocket over TLS and unwrapped on the server.
 
 All four phases of [PLAN_wstunnel_wireguard.md](PLAN_wstunnel_wireguard.md) are implemented.
+[PLAN_modularisierung.md](PLAN_modularisierung.md) records what the code review turned up
+afterwards and what to do about it.
 
 ```
 Other apps
