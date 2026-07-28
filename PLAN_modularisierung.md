@@ -43,8 +43,9 @@ Prozentwerte.
 | `WstunnelProcess` | 182 | 5 Gerät | gut |
 | `ProfileDao` | 53 | 6 Gerät | gut |
 | Cards + `ImportDialog` | 554 | 22 Robolectric + Gerät | gut, nicht messbar |
-| **`TunnelService`** | **466** | **keine** | **größte Lücke** |
-| **`ProfileRepository`** | **97** | **keine** | Lücke |
+| `TunnelOrchestrator` (aus `TunnelService` gelöst) | 268 | 19 JVM | gut, messbar |
+| `TunnelService` (Rest) | 240 | keine | vertretbar, nur noch Android-Klebstoff |
+| `ProfileRepository` | 112 | 12 Robolectric + Gerät | gut |
 | `ProfileBar` | 124 | keine | Lücke |
 | `TunnelTileService` | 114 | nur manuell verifiziert | vertretbar |
 | `MainActivity` | 74 | keine | vertretbar |
@@ -101,42 +102,58 @@ Screen zu viel auf einmal ist.
 Nach Nutzen pro Aufwand geordnet. Schritte 1 und 2 sind reine Gewinne, Schritt 3 ändert die
 Architektur der UI-Schicht spürbar.
 
-### Schritt 1 — Zustandsautomat aus dem Service lösen
+### Schritt 1 — Zustandsautomat aus dem Service lösen — **erledigt**
 
 *Behebt zugleich die größte Testlücke.*
 
-- [ ] `tunnel/TunnelOrchestrator.kt`: reine Klasse ohne Android-Bezug, die die Reihenfolge und
+- [x] `tunnel/TunnelOrchestrator.kt`: reine Klasse ohne Android-Bezug, die die Reihenfolge und
       den Zustandsautomaten hält. Abhängigkeiten als Interfaces hereingereicht:
       `Transport` (start/stop/awaitReady/killOrphans) und `WireGuard` (up/down)
-- [ ] `WstunnelProcess` und `GoBackend` implementieren diese Interfaces; `TunnelService` baut sie
-      zusammen und reicht sie hinein
-- [ ] Backoff wird über eine injizierte Zeitquelle gesteuert, damit ein Test 60 Sekunden Wartezeit
-      nicht real abwarten muss (`kotlinx-coroutines-test` mit virtueller Zeit)
-- [ ] `TunnelService` behält nur: Intents entgegennehmen, Vordergrunddienst, Notification
+- [x] Adapter statt direkter Implementierung: `service/WstunnelTransport.kt` und
+      `service/GoBackendWireGuard.kt`. **Abweichung vom Plan** — `WstunnelProcess` selbst das
+      Interface implementieren zu lassen hätte seine Signaturen auf `suspend` umstellen müssen,
+      wofür die fünf bestehenden Gerätetests umzuschreiben gewesen wären, ohne dass irgendetwas
+      dadurch besser testbar würde. Die Adapter setzen zugleich das `Dispatchers.IO` dorthin, wo
+      die blockierende Arbeit tatsächlich passiert, und `BackendException.Reason` wird im
+      WireGuard-Adapter in Klartext übersetzt statt im Orchestrator.
+- [x] Backoff über den injizierten `CoroutineScope`: unter `runTest` liefert dessen Scheduler die
+      virtuelle Zeit, ohne dass eine eigene Zeitquelle nötig wird
+- [x] `TunnelService` behält nur: Intents entgegennehmen, Vordergrunddienst, Notification —
+      466 → 240 Zeilen. Die Companion-Flows spiegeln jetzt die des Orchestrators, weil sie den
+      Service überleben müssen (ein `FAILED` braucht seine Begründung auch danach noch).
 
-**Tests, die damit möglich werden** (JVM, `runTest`):
+**Tests** — `TunnelOrchestratorTest`, 19 Stück, JVM, laufen in ~1 s statt in Minuten:
 
-- Startreihenfolge: WireGuard wird erst nach dem Ready-Marker hochgefahren
-- Abbau in umgekehrter Reihenfolge, auch im Fehlerfall
-- Transport stirbt → `DEGRADED`, Neustart nach 2 s, dann 4 s, dann 8 s, Deckel bei 60 s
-- Erfolgreicher Wiederanlauf setzt den Backoff zurück
-- WireGuard bleibt während `DEGRADED` oben
-- `Stop` während `DEGRADED` bricht die Wiederanlaufschleife ab
-- Transport-only-Profil hält bei `WS_UP` an
-- Direkt-Profil startet wstunnel gar nicht
+- [x] Startreihenfolge: WireGuard wird erst nach dem Ready-Marker hochgefahren
+- [x] Abbau in umgekehrter Reihenfolge, auch im Fehlerfall
+- [x] Transport stirbt → `DEGRADED`, Neustart nach 2/4/8/16/32 s, Deckel bei 60 s
+- [x] Erfolgreicher Wiederanlauf setzt den Backoff zurück
+- [x] WireGuard bleibt während `DEGRADED` oben
+- [x] `Stop` während `DEGRADED` bricht die Wiederanlaufschleife ab
+- [x] Transport-only-Profil hält bei `WS_UP` an und kommt auch als `WS_UP` zurück
+- [x] Direkt-Profil startet wstunnel gar nicht
+- [x] Dazu: `STARTING` steht synchron an, bevor `start()` zurückkehrt (sonst tötet Android den
+      Dienst); zweiter Start wird ignoriert; fehlendes/ungültiges Profil, nicht startbarer
+      Transport und ausbleibender Listener scheitern mit Begründung statt zu hängen
 
-### Schritt 2 — `ProfileRepository` testen
+### Schritt 2 — `ProfileRepository` testen — **erledigt**
 
-Kein Umbau nötig, nur Tests. Instrumentiert, weil Room echtes SQLite braucht; die Datenbank wird
-per `inMemoryDatabaseBuilder` gestellt.
-
-- [ ] `WgTunDatabase.get()` so öffnen, dass ein Test eine Instanz hereinreichen kann (derzeit
-      fest verdrahteter Singleton)
-- [ ] Migration: leerer Speicher → nichts; gefüllter DataStore → genau ein Profil, danach als
-      erledigt markiert und nicht erneut ausgeführt
-- [ ] Aktives Profil: Rückfall auf das erste, wenn keines gesetzt ist
-- [ ] Löschen des aktiven Profils setzt den Zeiger auf ein verbleibendes
-- [ ] Löschen des letzten Profils hinterlässt keinen Zeiger ins Leere
+- [x] Seam im Konstruktor von `ProfileRepository(dao, store)`, der Zweitkonstruktor
+      `(context)` bleibt die Produktionsverdrahtung. **Abweichung vom Plan** — den
+      `WgTunDatabase`-Singleton für Tests zu öffnen hätte einen beschreibbaren `@Volatile`-Static
+      bedeutet, der zwischen Tests durchschlägt, sobald einer das Zurücksetzen vergisst. Der
+      DataStore musste ohnehin mit injizierbar werden, sonst teilen sich alle Tests dieselbe
+      Datei im App-Verzeichnis und werden reihenfolgeabhängig.
+- [x] Die Tests liegen in `src/sharedTest`, nicht nur in `androidTest`: Room läuft unter
+      Robolectric mit echtem SQLite, also laufen dieselben 12 Tests im schnellen Loop **und**
+      auf dem Gerät.
+- [x] Migration: leerer Speicher → nichts; gefüllter DataStore → genau ein Profil, danach als
+      erledigt markiert und nicht erneut ausgeführt; vorhandene Profile unterdrücken sie;
+      leere Alt-Schlüssel erzeugen kein sinnloses Leerprofil
+- [x] Aktives Profil: Rückfall auf das erste, wenn keines gesetzt ist — und auch dann, wenn der
+      Zeiger auf eine verschwundene Zeile steht
+- [x] Löschen des aktiven Profils setzt den Zeiger auf ein verbleibendes
+- [x] Löschen des letzten Profils hinterlässt keinen Zeiger ins Leere
 
 ### Schritt 3 — ViewModel für den Screen
 
@@ -181,7 +198,9 @@ Aussehen; Screenshot-Tests würden vor allem Wartungsaufwand erzeugen.
 | Abdeckungsreport ist leer, Build grün | AGP 9 schreibt nach `built_in_kotlinc` | Klassenpfad dort hinzeigen |
 | Robolectric-getestete Klassen zeigen 0 % | eigener `SandboxClassLoader` umgeht den Agenten | Logik nach JVM ziehen (Schritt 1), nicht die Zahl schönen |
 | Backoff-Tests dauern Minuten | echte `delay`-Aufrufe | virtuelle Zeit aus `kotlinx-coroutines-test` |
-| `WgTunDatabase` ist ein fester Singleton | `get(context)` ohne Einstiegspunkt für Tests | Instanz injizierbar machen |
+| `advanceUntilIdle()` führt gar nichts aus | die getestete Arbeit lief im `backgroundScope`, den `advanceUntilIdle` bewusst nicht mittreibt — sonst würde eine endlose Hintergrundschleife den Test aufhängen, und die Wiederanlaufschleife ist genau so eine | eigener `CoroutineScope` auf `StandardTestDispatcher(testScheduler)`; nur der Scheduler wird geteilt |
+| Backoff-Test driftet nach vorn | `advanceTimeBy(n)` führt die auf `n` fällige Aufgabe noch nicht aus, die nötige Extra-Millisekunde summiert sich über die Runden | Fälligkeiten absolut rechnen, `advanceTimeBy(due - currentTime)` |
+| `WgTunDatabase` ist ein fester Singleton | `get(context)` ohne Einstiegspunkt für Tests | am Repository injizieren statt den Singleton beschreibbar zu machen |
 | ANR beim UI-Automatisieren | Software-Rendering plus zu schnelle Eingaben | kein App-Fehler; nicht „beheben" |
 
 ## 7. Offene Punkte

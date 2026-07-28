@@ -1,0 +1,91 @@
+package com.github.jaui.wgtun.service
+
+import android.util.Log
+import com.github.jaui.wgtun.data.Profile
+import com.github.jaui.wgtun.tunnel.LogBuffer
+import com.github.jaui.wgtun.tunnel.TunnelException
+import com.github.jaui.wgtun.tunnel.WgConfigTransformer
+import com.github.jaui.wgtun.tunnel.WgTunnel
+import com.github.jaui.wgtun.tunnel.WireGuard
+import com.wireguard.android.backend.BackendException
+import com.wireguard.android.backend.GoBackend
+import com.wireguard.android.backend.Tunnel
+import com.wireguard.config.BadConfigException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/**
+ * Adapts `GoBackend` to the orchestrator's [WireGuard].
+ *
+ * Turning `BackendException.Reason` into a sentence belongs here rather than in the orchestrator:
+ * the reasons are a wireguard-android detail, and the orchestrator should not have to grow an
+ * import to say "another VPN may be active".
+ *
+ * @param backend deferred, because constructing a `GoBackend` loads the wireguard-go native
+ *   library — a cost a profile that never brings WireGuard up should not pay.
+ */
+internal class GoBackendWireGuard(
+    private val ownPackage: String,
+    private val backend: () -> GoBackend,
+) : WireGuard {
+
+    private companion object {
+        const val TAG = "GoBackendWireGuard"
+    }
+
+    /** Recreated per start, so each profile keeps its own interface name. */
+    private var tunnel = WgTunnel()
+
+    override suspend fun up(profile: Profile): Unit = withContext(Dispatchers.IO) {
+        val config = try {
+            if (profile.tunnelEnabled) {
+                WgConfigTransformer.tunnelled(
+                    original = profile.wgConfigOriginal,
+                    localPort = profile.localPort,
+                    ownPackage = ownPackage,
+                    mtu = profile.mtu,
+                )
+            } else {
+                // Direct: the original config verbatim, endpoint and all. Nothing to rewrite,
+                // because there is no local listener to point at and no loop to break.
+                WgConfigTransformer.verbatim(profile.wgConfigOriginal)
+            }
+        } catch (e: BadConfigException) {
+            throw TunnelException("The WireGuard config could not be parsed: ${e.message}")
+        } catch (e: IllegalArgumentException) {
+            throw TunnelException(e.message ?: "The WireGuard config cannot be tunnelled.")
+        }
+
+        if (profile.tunnelEnabled) {
+            LogBuffer.appendInternal(
+                "bringing WireGuard up: endpoint -> ${WgConfigTransformer.LOOPBACK}:" +
+                    "${profile.localPort}, MTU ${profile.mtu}, excluding $ownPackage"
+            )
+        }
+
+        try {
+            tunnel = WgTunnel(WgTunnel.sanitiseName(profile.tunnelName))
+            backend().setState(tunnel, Tunnel.State.UP, config)
+        } catch (e: BackendException) {
+            throw TunnelException(describe(e))
+        } catch (e: Exception) {
+            throw TunnelException("WireGuard failed to start: ${e.message}")
+        }
+    }
+
+    override suspend fun down(): Unit = withContext(Dispatchers.IO) {
+        runCatching { backend().setState(tunnel, Tunnel.State.DOWN, null) }
+            .onFailure { Log.w(TAG, "could not bring WireGuard down", it) }
+        Unit
+    }
+
+    private fun describe(e: BackendException): String = when (e.reason) {
+        BackendException.Reason.VPN_NOT_AUTHORIZED ->
+            "VPN permission was not granted. Open the app and confirm the system dialog."
+        BackendException.Reason.UNABLE_TO_START_VPN ->
+            "Android did not start the VPN service in time."
+        BackendException.Reason.TUN_CREATION_ERROR ->
+            "The TUN interface could not be created. Another VPN may be active."
+        else -> "WireGuard failed to start (${e.reason})."
+    }
+}

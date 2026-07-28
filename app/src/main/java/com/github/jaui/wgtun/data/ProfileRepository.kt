@@ -1,6 +1,8 @@
 package com.github.jaui.wgtun.data
 
 import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
@@ -16,9 +18,23 @@ import kotlinx.coroutines.flow.map
  * can ever run: `GoBackend` tears down a running tunnel before starting another. A per-row flag
  * would make an impossible state representable.
  */
-class ProfileRepository(private val context: Context) {
+class ProfileRepository(
+    private val dao: ProfileDao,
+    private val store: DataStore<Preferences>,
+) {
 
-    private val dao = WgTunDatabase.get(context).profiles()
+    /**
+     * The production wiring: the process-wide database and the app's DataStore file.
+     *
+     * The primary constructor exists so a test can hand in an in-memory database and a
+     * throwaway DataStore. Injecting here rather than opening a setter on [WgTunDatabase] keeps
+     * the singleton unwritable — a test seam on a `@Volatile` static leaks between tests as
+     * soon as one forgets to reset it.
+     */
+    constructor(context: Context) : this(
+        WgTunDatabase.get(context).profiles(),
+        context.dataStore,
+    )
 
     private object Keys {
         val activeProfileId = longPreferencesKey("active_profile_id")
@@ -27,7 +43,7 @@ class ProfileRepository(private val context: Context) {
 
     val profiles: Flow<List<Profile>> = dao.observeAll()
 
-    val activeProfileId: Flow<Long?> = context.dataStore.data.map { it[Keys.activeProfileId] }
+    val activeProfileId: Flow<Long?> = store.data.map { it[Keys.activeProfileId] }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val activeProfile: Flow<Profile?> = activeProfileId.flatMapLatest { id ->
@@ -40,7 +56,7 @@ class ProfileRepository(private val context: Context) {
     }
 
     suspend fun setActive(id: Long) {
-        context.dataStore.edit { it[Keys.activeProfileId] = id }
+        store.edit { it[Keys.activeProfileId] = id }
     }
 
     /** Inserts or updates, returning the profile's id. */
@@ -56,7 +72,7 @@ class ProfileRepository(private val context: Context) {
         dao.delete(profile)
         // Fall back to whatever is left, so the app never points at a deleted row.
         val remaining = dao.first()
-        context.dataStore.edit { prefs ->
+        store.edit { prefs ->
             if (remaining == null) prefs.remove(Keys.activeProfileId)
             else prefs[Keys.activeProfileId] = remaining.id
         }
@@ -71,14 +87,14 @@ class ProfileRepository(private val context: Context) {
      * @return the migrated profile, or null if there was nothing to migrate
      */
     suspend fun migrateLegacySettingsIfNeeded(): Profile? {
-        val prefs = context.dataStore.data.first()
+        val prefs = store.data.first()
         if (prefs[Keys.migrated] == true || dao.count() > 0) {
-            context.dataStore.edit { it[Keys.migrated] = true }
+            store.edit { it[Keys.migrated] = true }
             return null
         }
 
         val legacy = LegacySettings.read(prefs)
-        context.dataStore.edit { it[Keys.migrated] = true }
+        store.edit { it[Keys.migrated] = true }
         if (legacy == null) return null
 
         val id = dao.insert(legacy)

@@ -13,34 +13,27 @@ import android.os.IBinder
 import android.util.Log
 import com.github.jaui.wgtun.MainActivity
 import com.github.jaui.wgtun.R
-import com.github.jaui.wgtun.data.Profile
 import com.github.jaui.wgtun.data.ProfileRepository
-import com.github.jaui.wgtun.tunnel.LogBuffer
+import com.github.jaui.wgtun.tunnel.TunnelOrchestrator
 import com.github.jaui.wgtun.tunnel.TunnelState
-import com.github.jaui.wgtun.tunnel.WgConfigTransformer
-import com.github.jaui.wgtun.tunnel.WgTunnel
 import com.github.jaui.wgtun.tunnel.WstunnelProcess
-import com.wireguard.android.backend.BackendException
 import com.wireguard.android.backend.GoBackend
-import com.wireguard.android.backend.Tunnel
-import com.wireguard.config.BadConfigException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.runBlocking
 
 /**
  * Brings up the active profile: the wstunnel transport first, then WireGuard on top of it.
  *
  * A plain foreground service — `GoBackend` supplies its own `VpnService`, so this one only
- * orchestrates and owns the notification.
+ * takes intents, owns the notification, and hands the actual sequencing to
+ * [TunnelOrchestrator], which is testable precisely because it knows nothing about Android.
  */
 class TunnelService : Service() {
 
@@ -53,11 +46,6 @@ class TunnelService : Service() {
 
         private const val CHANNEL_ID = "tunnel_status"
         private const val NOTIFICATION_ID = 1
-        private const val READY_TIMEOUT_MS = 20_000L
-
-        /** Process-level restart backoff, doubling from the first up to the cap. */
-        private const val BACKOFF_START_MS = 2_000L
-        private const val BACKOFF_MAX_MS = 60_000L
 
         private val _state = MutableStateFlow(TunnelState.IDLE)
 
@@ -65,6 +53,9 @@ class TunnelService : Service() {
          * Observed directly by the UI and the tile. A companion-level flow rather than a bound
          * service: with one service instance and read-only consumers, binding would add
          * lifecycle handling for nothing.
+         *
+         * Mirrors the orchestrator's flow, which only exists while a service does — these outlive
+         * it so that a FAILED tunnel still has a reason to show after the service has stopped.
          */
         val state: StateFlow<TunnelState> = _state.asStateFlow()
 
@@ -87,27 +78,27 @@ class TunnelService : Service() {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private lateinit var wstunnel: WstunnelProcess
     private lateinit var profiles: ProfileRepository
+    private lateinit var orchestrator: TunnelOrchestrator
 
     /** Constructed lazily — instantiating it loads the wireguard-go native library. */
     private val backend: GoBackend by lazy { GoBackend(this) }
 
-    /** Recreated per start so each profile keeps its own interface name. */
-    private var wgTunnel = WgTunnel()
-    private var wireGuardUp = false
-
-    /** The profile this run was started with, so a restart uses the same one. */
-    private var runningProfile: Profile? = null
-
-    private var restartJob: Job? = null
-    private var backoffMs = BACKOFF_START_MS
+    /** Guards against posting a notification before the service is allowed to be foreground. */
+    private var foregrounded = false
 
     override fun onCreate() {
         super.onCreate()
-        wstunnel = WstunnelProcess(this)
         profiles = ProfileRepository(this)
+        orchestrator = TunnelOrchestrator(
+            transport = WstunnelTransport(WstunnelProcess(this)),
+            wireGuard = GoBackendWireGuard(packageName) { backend },
+            scope = scope,
+        ).apply {
+            onFinished = { failed -> stopForegroundAndSelf(keepNotification = failed) }
+        }
         createNotificationChannel()
+        mirrorOrchestratorState()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -115,280 +106,62 @@ class TunnelService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> handleStart()
-            ACTION_STOP -> handleStop()
-            ACTION_TOGGLE -> if (_state.value.isActive) handleStop() else handleStart()
+            ACTION_STOP -> orchestrator.stop()
+            ACTION_TOGGLE -> if (orchestrator.state.value.isActive) orchestrator.stop() else handleStart()
             else -> Log.w(TAG, "ignoring intent with action ${intent?.action}")
         }
         return START_NOT_STICKY
     }
 
     private fun handleStart() {
-        if (_state.value.isActive) {
-            Log.i(TAG, "start requested while already ${_state.value}")
-            return
-        }
-
-        _lastError.value = null
-        backoffMs = BACKOFF_START_MS
-        setState(TunnelState.STARTING)
-        // Must happen synchronously in onStartCommand, or Android kills us for not going
-        // foreground in time.
-        startForegroundCompat(buildNotification(TunnelState.STARTING))
-
-        scope.launch {
-            val profile = profiles.currentActive()
-            if (profile == null) {
-                fail("No profile configured.")
-                return@launch
-            }
-            runningProfile = profile
-            _activeProfileName.value = profile.name
-
-            profile.validationError()?.let { reason ->
-                fail("Profile '${profile.name}' is incomplete: $reason")
-                return@launch
-            }
-
-            bringUp(profile)
-        }
-    }
-
-    private suspend fun bringUp(profile: Profile) {
-        if (profile.needsTransport) {
-            if (!startTransport(profile)) return
-            setState(TunnelState.WS_UP, notify = true)
-        } else {
-            LogBuffer.appendInternal("profile '${profile.name}' runs direct, skipping wstunnel")
-        }
-
-        // Transport-only: the official WireGuard app drives the tunnel against our local
-        // listener. This is the phase 1 arrangement and stays a supported way to run.
-        if (!profile.managesWireGuard) {
-            LogBuffer.appendInternal(
-                "no WireGuard config set - running as transport only, " +
-                    "point the official app at ${profile.localBind}:${profile.localPort}"
-            )
-            return
-        }
-
-        bringWireGuardUp(profile)
-    }
-
-    /** @return true if the transport reported its listener */
-    private suspend fun startTransport(profile: Profile): Boolean {
-        val orphans = wstunnel.killOrphans()
-        if (orphans > 0) {
-            LogBuffer.appendInternal("cleaned up $orphans leftover process(es) from a previous run")
-        }
-
-        try {
-            wstunnel.start(profile, ::onProcessExit)
-        } catch (e: Exception) {
-            fail(e.message ?: "Could not start wstunnel.")
-            return false
-        }
-
-        // Wait for the listener rather than sleeping: bringing WireGuard up before the UDP
-        // socket exists means the handshake fires into nothing.
-        val ready = withTimeoutOrNull(READY_TIMEOUT_MS) {
-            runCatching { wstunnel.ready.await() }.isSuccess
-        }
-
-        return when {
-            ready == true -> true
-            wstunnel.isRunning -> {
-                fail(
-                    "wstunnel is running but did not report a UDP listener within " +
-                        "${READY_TIMEOUT_MS / 1000} s. Check the log."
-                )
-                false
-            }
-            else -> {
-                fail("wstunnel exited during startup. Check the log.")
-                false
-            }
-        }
-    }
-
-    private fun bringWireGuardUp(profile: Profile) {
-        val config = try {
-            if (profile.tunnelEnabled) {
-                WgConfigTransformer.tunnelled(
-                    original = profile.wgConfigOriginal,
-                    localPort = profile.localPort,
-                    ownPackage = packageName,
-                    mtu = profile.mtu,
-                )
-            } else {
-                // Direct: the original config verbatim, endpoint and all. Nothing to rewrite,
-                // because there is no local listener to point at and no loop to break.
-                WgConfigTransformer.verbatim(profile.wgConfigOriginal)
-            }
-        } catch (e: BadConfigException) {
-            fail("The WireGuard config could not be parsed: ${e.message}")
-            return
-        } catch (e: IllegalArgumentException) {
-            fail(e.message ?: "The WireGuard config cannot be tunnelled.")
-            return
-        }
-
-        if (profile.tunnelEnabled) {
-            LogBuffer.appendInternal(
-                "bringing WireGuard up: endpoint -> ${WgConfigTransformer.LOOPBACK}:" +
-                    "${profile.localPort}, MTU ${profile.mtu}, excluding $packageName"
-            )
-        }
-
-        try {
-            wgTunnel = WgTunnel(WgTunnel.sanitiseName(profile.tunnelName))
-            backend.setState(wgTunnel, Tunnel.State.UP, config)
-            wireGuardUp = true
-            setState(TunnelState.WG_UP, notify = true)
-        } catch (e: BackendException) {
-            fail(describe(e))
-        } catch (e: Exception) {
-            fail("WireGuard failed to start: ${e.message}")
-        }
-    }
-
-    // -- failure and recovery -----------------------------------------------------------
-
-    private fun onProcessExit(exitCode: Int, requested: Boolean) {
-        if (requested) {
-            LogBuffer.appendInternal("wstunnel stopped (exit code $exitCode)")
-            return
-        }
-        LogBuffer.appendInternal("wstunnel died unexpectedly (exit code $exitCode)")
-
-        val profile = runningProfile
-        if (profile == null || !_state.value.isActive) {
-            fail("wstunnel exited unexpectedly with code $exitCode.")
-            return
-        }
-        scheduleRestart(profile)
+        // Both must happen synchronously in onStartCommand, or Android kills us for not going
+        // foreground in time. The orchestrator moves to STARTING before start() returns, which
+        // is what the notification below is built from.
+        foregrounded = true
+        orchestrator.start { profiles.currentActive() }
+        startForegroundCompat(buildNotification(orchestrator.state.value))
     }
 
     /**
-     * Restarts the transport with an exponential backoff.
+     * Republishes the orchestrator's flows on the companion, and keeps the notification in step.
      *
-     * WireGuard is left up on purpose: its endpoint is loopback, so it picks straight back up
-     * once wstunnel returns. Tearing the interface down would drop every connection over an
-     * outage that is usually momentary.
+     * IDLE is deliberately not notified: it only ever means the service is on its way out, and
+     * posting a "Not connected" notification just to remove it again would flicker.
      */
-    private fun scheduleRestart(profile: Profile) {
-        if (restartJob?.isActive == true) return
-
-        _lastError.value = "Transport lost, reconnecting..."
-        setState(TunnelState.DEGRADED, notify = true)
-
-        restartJob = scope.launch {
-            while (_state.value == TunnelState.DEGRADED) {
-                val wait = backoffMs
-                LogBuffer.appendInternal("restarting wstunnel in ${wait / 1000}s")
-                delay(wait)
-                backoffMs = (backoffMs * 2).coerceAtMost(BACKOFF_MAX_MS)
-
-                if (_state.value != TunnelState.DEGRADED) return@launch
-
-                runCatching { wstunnel.killOrphans() }
-                val restarted = runCatching {
-                    wstunnel.start(profile, ::onProcessExit)
-                    withTimeoutOrNull(READY_TIMEOUT_MS) {
-                        runCatching { wstunnel.ready.await() }.isSuccess
-                    } == true
-                }.getOrDefault(false)
-
-                if (restarted) {
-                    LogBuffer.appendInternal("transport is back")
-                    _lastError.value = null
-                    backoffMs = BACKOFF_START_MS
-                    setState(
-                        if (wireGuardUp) TunnelState.WG_UP else TunnelState.WS_UP,
-                        notify = true,
-                    )
-                    return@launch
+    private fun mirrorOrchestratorState() {
+        scope.launch {
+            orchestrator.state.collect { next ->
+                _state.value = next
+                if (foregrounded && next != TunnelState.IDLE) {
+                    getSystemService(NotificationManager::class.java)
+                        .notify(NOTIFICATION_ID, buildNotification(next))
                 }
-                runCatching { wstunnel.stop() }
             }
         }
-    }
-
-    private fun fail(message: String) {
-        Log.w(TAG, message)
-        LogBuffer.appendInternal(message)
-        _lastError.value = message
-        setState(TunnelState.FAILED, notify = true)
-        scope.launch {
-            restartJob?.cancel()
-            takeWireGuardDown()
-            wstunnel.stop()
-            // Detach rather than remove: the notification carries the reason, and tearing it
-            // down with the service would leave a tunnel that silently never came up.
-            stopForegroundAndSelf(keepNotification = true)
-        }
-    }
-
-    private fun handleStop() {
-        if (_state.value == TunnelState.IDLE) {
-            stopSelf()
-            return
-        }
-        setState(TunnelState.STOPPING, notify = true)
-        scope.launch {
-            restartJob?.cancel()
-            takeWireGuardDown()
-            wstunnel.stop()
-            setState(TunnelState.IDLE)
-            stopForegroundAndSelf()
-        }
-    }
-
-    /** Reverse of the startup order: WireGuard first, then the transport underneath it. */
-    private fun takeWireGuardDown() {
-        if (!wireGuardUp) return
-        runCatching { backend.setState(wgTunnel, Tunnel.State.DOWN, null) }
-            .onFailure { Log.w(TAG, "could not bring WireGuard down", it) }
-        wireGuardUp = false
-    }
-
-    private fun describe(e: BackendException): String = when (e.reason) {
-        BackendException.Reason.VPN_NOT_AUTHORIZED ->
-            "VPN permission was not granted. Open the app and confirm the system dialog."
-        BackendException.Reason.UNABLE_TO_START_VPN ->
-            "Android did not start the VPN service in time."
-        BackendException.Reason.TUN_CREATION_ERROR ->
-            "The TUN interface could not be created. Another VPN may be active."
-        else -> "WireGuard failed to start (${e.reason})."
+        scope.launch { orchestrator.lastError.collect { _lastError.value = it } }
+        scope.launch { orchestrator.activeProfileName.collect { _activeProfileName.value = it } }
     }
 
     private fun stopForegroundAndSelf(keepNotification: Boolean = false) {
+        // Detach rather than remove on failure: the notification carries the reason, and tearing
+        // it down with the service would leave a tunnel that silently never came up.
         stopForeground(if (keepNotification) STOP_FOREGROUND_DETACH else STOP_FOREGROUND_REMOVE)
+        foregrounded = false
         stopSelf()
     }
 
-    private fun setState(next: TunnelState, notify: Boolean = false) {
-        _state.value = next
-        if (notify) {
-            getSystemService(NotificationManager::class.java)
-                .notify(NOTIFICATION_ID, buildNotification(next))
-        }
-    }
-
     override fun onDestroy() {
-        restartJob?.cancel()
-        takeWireGuardDown()
-        // The child process does not die with us -- Android does not reap it.
-        wstunnel.stop()
+        // Blocking on purpose: the child process does not die with us, because Android does not
+        // reap it, and cancelling the scope below would abandon a suspended teardown.
+        runBlocking { orchestrator.shutdown() }
+        _state.value = orchestrator.state.value
         scope.cancel()
-        if (_state.value != TunnelState.FAILED) _state.value = TunnelState.IDLE
         super.onDestroy()
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Swiping the app away must not leave the tunnel running invisibly.
-        restartJob?.cancel()
-        takeWireGuardDown()
-        wstunnel.stop()
+        runBlocking { orchestrator.shutdown() }
         _state.value = TunnelState.IDLE
         stopSelf()
         super.onTaskRemoved(rootIntent)
@@ -428,9 +201,10 @@ class TunnelService : Service() {
             TunnelState.WG_UP -> "Connected - WireGuard running through wstunnel"
             TunnelState.DEGRADED -> "Transport lost, reconnecting..."
             TunnelState.STOPPING -> "Shutting down..."
-            TunnelState.FAILED -> _lastError.value ?: "Failed"
+            TunnelState.FAILED -> orchestrator.lastError.value ?: "Failed"
         }
-        val title = _activeProfileName.value?.let { "wg-tun - $it" } ?: getString(R.string.app_name)
+        val title = orchestrator.activeProfileName.value?.let { "wg-tun - $it" }
+            ?: getString(R.string.app_name)
 
         val contentIntent = PendingIntent.getActivity(
             this,
