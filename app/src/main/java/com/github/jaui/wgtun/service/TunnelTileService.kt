@@ -30,6 +30,10 @@ class TunnelTileService : TileService() {
     private var scope: CoroutineScope? = null
     private var observer: Job? = null
 
+    /**
+     * The tile is only bound while the shade is open, so the state observer is started and
+     * stopped with it rather than living for the process.
+     */
     override fun onStartListening() {
         super.onStartListening()
         val newScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)

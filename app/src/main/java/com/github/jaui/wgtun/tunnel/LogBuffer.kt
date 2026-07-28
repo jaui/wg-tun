@@ -13,8 +13,8 @@ import java.util.Locale
  * The process reader thread writes here while Compose reads on the main thread, so every
  * mutation is synchronised and published as an immutable snapshot.
  *
- * A singleton on purpose: the service produces lines, the UI consumes them, and in phase 1
- * neither should have to know about the other.
+ * A singleton on purpose: the service produces lines and the UI consumes them, and neither
+ * should have to know about the other to do it.
  */
 object LogBuffer {
 

@@ -64,6 +64,21 @@ import com.github.jaui.wgtun.service.TunnelService
 import com.github.jaui.wgtun.tunnel.LogBuffer
 import kotlinx.coroutines.launch
 
+/**
+ * The app's single screen: pick a profile, edit it, start it, watch the log.
+ *
+ * Holds the form state for everything below it. The profile is loaded from the database **once**
+ * and the form is the source of truth from then on — observing the database instead would mean
+ * every save emits a new value and fights whatever the user is currently typing.
+ *
+ * Edits are persisted on Start, and on switching or adding a profile, so leaving a half-finished
+ * profile does not discard it.
+ *
+ * @param ensureVpnPermission asks for VPN consent and reports whether it was granted. Injected
+ *        because the consent dialog can only be raised from an Activity; `GoBackend` would
+ *        otherwise just fail with `VPN_NOT_AUTHORIZED`. The default grants unconditionally so
+ *        the screen can be rendered in tests.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScreen(ensureVpnPermission: ((Boolean) -> Unit) -> Unit = { it(true) }) {
@@ -230,11 +245,23 @@ private val IMPORT_MIME_TYPES = arrayOf(
     "*/*",
 )
 
+/**
+ * The picked document's file name, used as the tunnel name for a bare `.conf`.
+ *
+ * Falls back to the last path segment: a `file://` Uri has no DocumentsProvider behind it, so
+ * the query returns null rather than a name.
+ */
 private fun Uri.displayName(context: Context): String? =
     context.contentResolver.query(this, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
         ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
         ?: lastPathSegment?.substringAfterLast('/')
 
+/**
+ * Offers the battery-optimisation exemption, and disappears once it is granted.
+ *
+ * Not cosmetic: without the exemption Android will eventually kill the foreground service, and
+ * the tunnel dies with no obvious cause from the user's side.
+ */
 @Composable
 private fun BatteryOptimisationHint(context: Context) {
     val powerManager = remember { context.getSystemService(PowerManager::class.java) }
@@ -274,6 +301,13 @@ private fun BatteryOptimisationHint(context: Context) {
     }
 }
 
+/**
+ * wstunnel's output, plus the app's own notes about what it is doing.
+ *
+ * Lines the app wrote itself are marked and tinted, so "the transport reported its listener" is
+ * distinguishable from wstunnel saying so. The copy button exists because this is what gets
+ * pasted into a bug report — and why the path prefix is redacted before it ever lands here.
+ */
 @Composable
 internal fun LogCard(lines: List<String>) {
     val context = LocalContext.current

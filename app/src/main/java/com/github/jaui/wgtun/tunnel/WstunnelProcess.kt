@@ -36,8 +36,11 @@ class WstunnelProcess(private val context: Context) {
 
     /**
      * Completes once [READY_MARKER] shows up in the output, or completes exceptionally if the
-     * process dies first. Phase 2 hangs the WireGuard start on this instead of sleeping blindly:
-     * bringing WireGuard up before the listener exists means no handshake.
+     * process dies first.
+     *
+     * The service waits on this rather than sleeping a guessed interval: bringing WireGuard up
+     * before the UDP socket exists means the handshake fires into nothing, and the tunnel then
+     * sits there looking connected without ever completing.
      */
     var ready: CompletableDeferred<Unit> = CompletableDeferred()
         private set

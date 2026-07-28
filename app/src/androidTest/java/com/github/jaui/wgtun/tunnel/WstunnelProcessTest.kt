@@ -20,12 +20,12 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
- * End-to-end check of the phase 1 transport against a wstunnel server started on the device
- * itself, so no real server and no shared secret are needed.
+ * Exercises the transport against a wstunnel server started on the device itself, so no real
+ * server and no shared secret are needed.
  *
- * This is the test that actually proves the parts that cannot be checked on the JVM:
- * that the binary survives packaging, that it is executable from `nativeLibraryDir`, and
- * that [WstunnelProcess.READY_MARKER] still matches what this wstunnel build prints.
+ * This proves the parts that cannot be checked on the JVM: that the binary survives packaging,
+ * that it is executable from `nativeLibraryDir`, and that the ready marker still matches what
+ * this wstunnel build actually prints.
  */
 @RunWith(AndroidJUnit4::class)
 class WstunnelProcessTest {

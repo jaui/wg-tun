@@ -14,6 +14,15 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
+/**
+ * The import dialog, and what taking over an imported tunnel does to the form.
+ *
+ * Lives in src/sharedTest, so these run on the JVM under Robolectric and again on a device.
+ *
+ * The `applyImported` tests are the important ones: they pin the rule that the forwarding target
+ * is *not* derived from the WireGuard endpoint. Getting that wrong produces a configuration that
+ * looks entirely plausible and never connects.
+ */
 @RunWith(AndroidJUnit4::class)
 class ImportUiTest {
 

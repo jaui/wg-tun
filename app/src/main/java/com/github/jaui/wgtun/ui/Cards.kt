@@ -38,6 +38,23 @@ import com.github.jaui.wgtun.data.Profile
 import com.github.jaui.wgtun.tunnel.TunnelState
 import com.github.jaui.wgtun.tunnel.WgConfigTransformer
 
+/**
+ * The building blocks of the main screen.
+ *
+ * All of them are stateless: they render a [FormState] and report edits through `onChange`.
+ * The state lives in `MainScreen`, so a field cannot quietly disagree with what will be saved,
+ * and every card can be rendered in a test with arbitrary input.
+ */
+
+/**
+ * What the tunnel is doing, and what the user still has to do about it.
+ *
+ * The distinction between [TunnelState.WS_UP] and [TunnelState.WG_UP] is the point of this card:
+ * at WS_UP the transport runs but the official WireGuard app still has to be pointed at it, at
+ * WG_UP nothing further is needed. A single "connected" would hide that.
+ *
+ * @param profileName shown next to the state so it is obvious which profile is running
+ */
 @Composable
 internal fun StatusCard(state: TunnelState, error: String?, profileName: String?) {
     val (label, tint) = when (state) {
@@ -94,6 +111,12 @@ internal fun StatusCard(state: TunnelState, error: String?, profileName: String?
     }
 }
 
+/**
+ * Everything wstunnel is started with: where to connect, what to forward, how to recover.
+ *
+ * @param enabled false while the tunnel is up — changing the transport under a running
+ *        connection would be applied only on the next start, which is worse than not offering it
+ */
 @Composable
 internal fun ServerCard(form: FormState, enabled: Boolean, onChange: (FormState) -> Unit) {
     Card(modifier = Modifier.fillMaxWidth()) {
@@ -252,6 +275,16 @@ internal fun ServerCard(form: FormState, enabled: Boolean, onChange: (FormState)
     }
 }
 
+/**
+ * The WireGuard side: import a config, decide whether it goes through wstunnel, set the MTU.
+ *
+ * The config is validated on every keystroke rather than on Start. A config that only turns out
+ * to be broken after the transport is already up is a much worse place to find out.
+ *
+ * @param onImport opens the document picker; the import itself happens in `MainScreen`, which
+ *        owns the `ContentResolver` and the resulting dialog
+ * @param importError surfaced here because the import is triggered from this card
+ */
 @Composable
 internal fun WireGuardCard(
     form: FormState,
@@ -361,6 +394,7 @@ internal fun WireGuardCard(
     }
 }
 
+/** A labelled switch with room for the reasoning, which several of these settings need. */
 @Composable
 private fun SwitchRow(
     title: String,
@@ -389,6 +423,13 @@ private fun SwitchRow(
     }
 }
 
+/**
+ * Digits-only text field.
+ *
+ * Filtering the input rather than validating it afterwards matters: these values are parsed with
+ * `toIntOrNull`, so a stray letter would not be rejected — it would silently become 0, and a
+ * port of 0 fails in a way that points nowhere near the typo.
+ */
 @Composable
 private fun NumberField(
     value: String,

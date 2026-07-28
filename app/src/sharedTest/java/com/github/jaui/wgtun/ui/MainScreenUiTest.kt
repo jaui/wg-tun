@@ -20,10 +20,13 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Compose UI tests for the phase 1 screen.
+ * Compose UI tests for the main screen's cards.
  *
  * Lives in src/sharedTest, so the same tests run twice: on the JVM under Robolectric
  * (`:app:testDebugUnitTest`) and on a device or emulator (`:app:connectedDebugAndroidTest`).
+ *
+ * Fields are addressed by test tag rather than by text, because several legitimately hold the
+ * same value — both ports default to 51820, so a text match is inherently ambiguous.
  */
 @RunWith(AndroidJUnit4::class)
 class MainScreenUiTest {

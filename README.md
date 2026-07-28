@@ -1,33 +1,90 @@
 # wg-tun
 
 Android app that carries WireGuard traffic over [wstunnel](https://github.com/erebe/wstunnel),
-replacing the previous setup of *wstunnel-cli under Termux + the official WireGuard app*.
+replacing a setup of *wstunnel-cli under Termux + the official WireGuard app* with a single app.
 
-See [PLAN_wstunnel_wireguard.md](PLAN_wstunnel_wireguard.md) for the full design and the
-phased roadmap.
+Useful where UDP is blocked but TCP 443 is not — a guest network, a hotel, a mobile carrier that
+filters. WireGuard's UDP is wrapped in a websocket over TLS and unwrapped on the server.
 
-## Status
+All four phases of [PLAN_wstunnel_wireguard.md](PLAN_wstunnel_wireguard.md) are implemented.
 
-**Phase 4 complete.** Profiles are stored in Room, the transport restarts itself with backoff
-when it drops, and a quick-settings tile toggles the active profile.
+```
+Other apps
+    │
+    ▼
+  tun0  (VpnService)
+    │
+    ▼
+┌──────────────── wg-tun (own UID) ────────────────┐
+│                                                  │
+│  wireguard-go ── UDP 127.0.0.1:51820 ──► wstunnel│
+│  (GoBackend)                          (child proc)│
+│                                             │    │
+└─────────────────────────────────────────────┼────┘
+                                              ▼
+                                   wstunnel server, wss:// TCP 443
+```
 
-Import the WireGuard app's ZIP export (or a single `.conf`) and the whole connection is driven
-from here: wstunnel comes up first, and only once it reports its local UDP listener does
-WireGuard start on top of it. Leaving the config empty keeps the phase 1 arrangement — the app
-is then a pure transport and the official WireGuard app drives the tunnel.
+---
+
+## Using it
+
+1. Install the APK on an **arm64 device** (see [ABI support](#abi-support)).
+2. Enter the server URL, e.g. `wss://<host>:443`. The HTTP upgrade path prefix is **optional** —
+   fill it in only if the server was started with one.
+3. Either:
+   - **import the WireGuard app's ZIP export** (or a `.conf`) and press *Start*. Confirm the VPN
+     dialog. The state goes to *Connected*; or
+   - **leave the config empty** and press *Start* for transport-only mode. The state goes to
+     *Transport up*; then point the official WireGuard app at `127.0.0.1:51820`, `MTU 1280`.
+4. Grant the battery-optimisation exemption when offered, or Android will eventually kill the
+   transport in the background.
+
+A quick-settings tile toggles the active profile. Add it from the tile editor in the shade; if
+VPN consent has not been granted yet it opens the app, because a tile cannot show that dialog.
 
 ### Profiles
 
-Each profile holds its own transport settings and WireGuard config, plus a **Route through
-wstunnel** switch: off runs WireGuard straight at its original endpoint with nothing rewritten,
-which is the same tunnel without the transport.
+Each profile carries its own transport settings and WireGuard config, plus a **Route through
+wstunnel** switch — off runs WireGuard straight at its original endpoint with nothing rewritten,
+which is the same tunnel without the transport underneath.
 
-**Only one profile can be active at a time**, and that is not a policy choice: `GoBackend` tears
-down a running tunnel before bringing up another, and Android permits a single `VpnService`.
-The active profile is therefore stored once, not as a per-row flag that could contradict itself.
+**Only one profile can be active at a time.** That is not a policy choice: `GoBackend` tears down
+a running tunnel before bringing up another, and Android permits a single `VpnService`. The
+active profile is therefore stored once, rather than as a per-row flag that could contradict
+itself.
 
-An existing single configuration from phases 1–3 is migrated into the profile table on first
+A single configuration from an earlier version is migrated into the profile table on first
 launch, so an upgrade does not silently present an empty app.
+
+### What the import rewrites
+
+The ZIP export is flat — one `.conf` per tunnel, file name = tunnel name. Every entry is parsed
+with the WireGuard library's own parser; a broken one is reported next to the others instead of
+failing the import, and names are trimmed to WireGuard's rules (15 characters from
+`[a-zA-Z0-9_=+.-]`) with the rename shown.
+
+| Field | Value | Why |
+|---|---|---|
+| `Endpoint` | `127.0.0.1:<local port>` | points at the local wstunnel listener |
+| `MTU` | 1280 (configurable) | the extra encapsulation otherwise causes UDP fragmentation |
+| `ExcludedApplications` | this package added | breaks the routing loop |
+| `ListenPort` | dropped | would collide with the local listener |
+| `PersistentKeepalive` | 25 | holds the UDP session open through the tunnel |
+
+The imported text is stored verbatim and the tunnelled variant derived on each start, so "direct
+or through the tunnel" stays a switch rather than a destructive import.
+
+From the original `Endpoint`, **only the host** is used, and only to pre-fill an empty server
+field as `wss://<host>:443`. Two things are deliberately *not* derived from it:
+
+- **the port** — the endpoint port is WireGuard's UDP port and says nothing about where wstunnel
+  listens, so 443 is assumed;
+- **`remoteHost` / `remotePort`** — the server runs with `--restrict-to localhost:51820`, so from
+  its point of view the forwarding target is its own loopback. Taking the public address from the
+  config would produce a setting that looks right and never works.
+
+Multi-peer configs are rejected: only one endpoint can be pointed at the local listener.
 
 ### State machine
 
@@ -41,50 +98,53 @@ transport. In `DEGRADED` the WireGuard interface is deliberately **left up** —
 loopback, so it resumes by itself once the transport returns, and tearing it down would drop
 every connection over an outage that is usually momentary.
 
-## Using it
+---
 
-1. Install the APK on an **arm64 device** (see the ABI note below).
-2. Enter the server URL, e.g. `wss://<host>:443`. The HTTP upgrade path prefix is **optional** —
-   fill it in only if the server was started with one.
-3. Either:
-   - **import the WireGuard app's ZIP export** (or paste a `.conf`) and press *Start*. Confirm
-     the VPN dialog. The state chip goes to *Connected*. Endpoint, MTU, keepalive and the
-     excluded package are rewritten for you — import the original file unchanged; or
-   - **leave it empty** and press *Start* for transport-only mode. The chip goes to
-     *Transport up*; then point the official WireGuard app at `127.0.0.1:51820` with `MTU 1280`.
+## Things that will bite you
 
-Grant the battery-optimisation exemption when the app offers it, otherwise Android will
-eventually kill the transport in the background.
+These are the failure modes that cost time, all of them found the hard way.
 
-### What the rewrite does
+### The binary must be named `lib*.so`
 
-| Field | Value | Why |
-|---|---|---|
-| `Endpoint` | `127.0.0.1:<local port>` | points at the local wstunnel listener |
-| `MTU` | 1280 | the extra encapsulation otherwise causes UDP fragmentation |
-| `ExcludedApplications` | this package added | breaks the routing loop |
-| `ListenPort` | dropped | would collide with the local listener |
-| `PersistentKeepalive` | 25 | holds the UDP session open through the tunnel |
+`nativeLibraryDir` is the only directory an unrooted app may execute from since Android 10, and
+only files matching that pattern are extracted there. Hence
+`app/src/main/jniLibs/arm64-v8a/libwstunnel.so`.
 
-The imported text is stored verbatim and the tunnelled variant is derived on each start, so the
-original stays the source of truth. Multi-peer configs are rejected for now: only one endpoint
-can be pointed at the local listener.
+### `useLegacyPackaging` must be on
 
-### What the import does and does not fill in
+```kotlin
+packaging { jniLibs { useLegacyPackaging = true } }
+```
 
-The ZIP export is flat — one `.conf` per tunnel, file name = tunnel name. Every entry is parsed
-with the WireGuard library's own parser; a broken one is reported next to the others rather than
-failing the whole import, and names are trimmed to WireGuard's rules (15 characters from
-`[a-zA-Z0-9_=+.-]`) with the rename shown.
+Without it the binary stays compressed inside the APK and is never unpacked — there is nothing to
+execute. This is the authoritative setting; `android:extractNativeLibs` in the manifest is
+redundant and AGP warns about it.
 
-From the original `Endpoint`, **only the host** is used, and only to pre-fill an empty server
-field, as `wss://<host>:443`. Two things are deliberately not derived from it:
+### TLS certificate verification is off by default
 
-- **the port** — the endpoint port is WireGuard's UDP port and says nothing about where wstunnel
-  listens, so 443 is assumed;
-- **`remoteHost` / `remotePort`** — the server runs with `--restrict-to localhost:51820`, so from
-  its point of view the forwarding target is its own loopback. Taking the public address from the
-  config would produce a setting that looks right and never works.
+wstunnel does not verify the server certificate unless `--tls-verify-certificate` is passed, and
+this app follows that default. Measured, not assumed: with the flag, wstunnel loops forever on
+`Doing TLS handshake` and never completes the upgrade; the identical run without it connects on
+the first attempt.
+
+Defaulting it on would therefore break existing setups. It is defensible here in a way it would
+not be for an ordinary HTTPS client — WireGuard inside the tunnel authenticates and encrypts end
+to end, so the transport's TLS is not the security boundary. An attacker who intercepts it still
+cannot read or forge VPN traffic, but they can confirm and disrupt the tunnel, so switch it on
+for servers whose certificate actually validates.
+
+### The app cannot measure its own tunnel
+
+Its package is in `ExcludedApplications` — the very thing that breaks the routing loop — so any
+socket it opens bypasses the tunnel it just built. Measure from `adb shell` or a separate app.
+
+### Orphaned child processes
+
+Android does not reap an app's children, so a crash or a swipe can leave wstunnel holding the
+local UDP port. `WstunnelProcess.killOrphans` scans `/proc` and matches the binary against
+**every** argument, not just `argv[0]` — see the emulator note below for why.
+
+---
 
 ## Build
 
@@ -93,8 +153,12 @@ field, as `wss://<host>:443`. Two things are deliberately not derived from it:
 .\gradlew.bat :app:assembleRelease    # arm64-only, signed if keystore.properties exists
 ```
 
-Requires JDK 17+ (JDK 21 is used here) and an Android SDK with platform 37.
-Gradle, AGP and Kotlin versions are pinned in [gradle/libs.versions.toml](gradle/libs.versions.toml).
+Requires JDK 17+ (JDK 21 here) and an Android SDK with platform 37. Gradle, AGP, Kotlin and
+library versions are pinned in [gradle/libs.versions.toml](gradle/libs.versions.toml).
+
+Note that AGP 9 compiles Kotlin itself — applying `org.jetbrains.kotlin.android` on top is
+rejected. `compileSdk` is 37 because androidx requires it; `targetSdk` stays at 36 on purpose,
+since compiling against newer APIs is independent of opting into a release's behaviour changes.
 
 ### Signing the release
 
@@ -108,65 +172,54 @@ keyPassword=...
 ```
 
 Both that file and `keystore/` are gitignored. Without them the release build still succeeds,
-just unsigned — so a fresh clone is not blocked.
+just unsigned, so a fresh clone is not blocked.
 
 **Keep the keystore.** Android only accepts an update signed with the same key; losing it means
-the app can be reinstalled from scratch but never upgraded in place.
+the app can be reinstalled from scratch but never upgraded in place — taking every stored
+profile with it.
+
+### The wstunnel binary
+
+`app/src/main/jniLibs/arm64-v8a/libwstunnel.so` is the upstream **v10.6.2** `android_arm64`
+release binary, committed as-is so the repo builds without network access.
+
+```powershell
+pwsh tools/fetch-wstunnel.ps1          # download, verify SHA256 + ELF header, install
+pwsh tools/fetch-wstunnel.ps1 -Verify  # only check the committed binary
+```
+
+### ABI support
+
+arm64-v8a only. Upstream publishes an `android_arm64` build and nothing else, so `armeabi-v7a`
+and `x86_64` would require cross-compiling wstunnel from its Rust sources.
+
+---
 
 ## Tests
 
 ```powershell
-.\gradlew.bat :app:testDebugUnitTest          # JVM: unit tests + Compose UI tests via Robolectric
-.\gradlew.bat :app:connectedDebugAndroidTest  # same UI tests on a device or emulator
+.\gradlew.bat :app:testDebugUnitTest          # JVM: unit tests + Compose UI via Robolectric
+.\gradlew.bat :app:connectedDebugAndroidTest  # the same UI tests, plus device-only ones
 ```
 
-The Compose UI tests live in `app/src/sharedTest/java` and are compiled into **both** variants,
-so one body of tests covers the fast JVM loop and the real runtime. Note that with AGP 9 the
-shared directory has to be wired up via `sourceSets[...].kotlin.srcDir` — hanging it off `.java`
-is accepted silently but the tests then never run.
+Roughly 75 JVM tests and 38 instrumented. The Compose UI tests live in `app/src/sharedTest/java`
+and are compiled into **both** variants, so one body of tests covers the fast JVM loop and the
+real runtime. With AGP 9 the shared directory has to be wired up via
+`sourceSets[...].kotlin.srcDir` — hanging it off `.java` is accepted silently but the tests then
+never run, and the build still reports success.
 
-## Emulator
+Device-only tests cover what the JVM cannot: that the binary survives packaging and is
+executable, that `GoBackend` can create the TUN interface, and that the ready marker still
+matches what this wstunnel build prints.
 
-The app is arm64-only, but x86_64 system images from API 30 onward ship ARM binary translation
-(`libndk_translation`, hooked in through `binfmt_misc`), which covers executables and not just
-shared objects. Verified on `system-images;android-36;google_apis;x86_64`: the arm64-only APK
-installs, and `libwstunnel.so --version` prints `wstunnel-cli 10.6.2`.
-
-One consequence worth knowing, because it silently broke orphan cleanup: under translation
-`binfmt_misc` rewrites the command line, so `/proc/<pid>/cmdline` starts with the translator
-and the real binary only appears in later arguments:
-
-```
-/system/bin/ndk_translation_program_runner_binfmt_misc_arm64
-/data/app/.../lib/arm64/libwstunnel.so      <- argv[1]
-/data/app/.../lib/arm64/libwstunnel.so      <- argv[2], the real argv[0]
-client ...
-```
-
-`WstunnelProcess.killOrphans` therefore matches the binary against every argument, not just
-`argv[0]`.
-
-**wireguard-go does not survive the translator.** `libwg-go.so` dies with `SIGILL` inside
-`berberis::UndefinedInsnThunk` — an instruction Berberis does not implement. Debug builds
-therefore also carry `x86_64`, so the WireGuard libraries run natively on the emulator while
-wstunnel keeps being translated. Release builds stay arm64-only. The staging of the arm64
-wstunnel binary into the x86_64 folder is done by the `emulatorWstunnelBinary` Gradle task, not
-by a second copy in the repository.
-
-The WireGuard bring-up test needs VPN consent, which cannot be clicked from a test:
-
-```powershell
-adb shell appops set com.github.jaui.wgtun.debug ACTIVATE_VPN allow
-```
-
-Without it that test skips rather than fails.
+`RealConfigRealityCheckTest` runs the transformer against real exports in `config/` and skips
+itself when they are absent — that directory is gitignored because it holds live keys.
 
 ### End-to-end against a real server
 
 `RealServerE2ETest` is the only test that proves the whole chain: it waits for wireguard-go to
 report an actual handshake and non-zero received bytes. It skips unless a server and config are
-supplied, and it never writes the config to the app's DataStore, so no key material is left on
-the device.
+supplied, and never writes the config to the app's DataStore, so no key material is left behind.
 
 ```powershell
 $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes('C:\dev\wg-tun\config\wg.conf'))
@@ -177,36 +230,61 @@ adb shell "am instrument -w \
 adb logcat -d -s E2E:I
 ```
 
+`-e holdSeconds <n>` keeps the tunnel up after the handshake so throughput can be measured from
+outside the app.
+
+---
+
+## Emulator
+
+The app is arm64-only, but x86_64 system images from API 30 onward ship ARM binary translation
+(`libndk_translation`, hooked in through `binfmt_misc`), which covers executables and not just
+shared objects. Verified on `system-images;android-36;google_apis;x86_64`: the arm64-only APK
+installs and `libwstunnel.so --version` prints `wstunnel-cli 10.6.2`.
+
 ```powershell
 $sdk = "$env:LOCALAPPDATA\Android\Sdk"
 & "$sdk\cmdline-tools\latest\bin\avdmanager.bat" create avd -n wgtun-api36 `
     -k "system-images;android-36;google_apis;x86_64" -d pixel_7
 & "$sdk\emulator\emulator.exe" -avd wgtun-api36
-```
-
-Confirm the image really advertises the ABI before trusting a result:
-
-```powershell
 adb shell getprop ro.product.cpu.abilist   # must contain arm64-v8a
 ```
 
-## TLS certificate verification is off by default
+Two consequences worth knowing.
 
-wstunnel does not verify the server certificate unless `--tls-verify-certificate` is passed, and
-this app follows that default. That was measured, not assumed: with the flag, wstunnel loops
-forever on `Doing TLS handshake` and never completes the upgrade; the identical run without it
-connects on the first attempt.
+**Translation rewrites the command line.** Under `binfmt_misc`, `/proc/<pid>/cmdline` starts with
+the translator and the real binary only appears in later arguments:
 
-Defaulting it on would therefore have broken every existing setup. It is defensible here in a way
-it would not be for an ordinary HTTPS client — WireGuard inside the tunnel authenticates and
-encrypts end to end, so the transport's TLS is not the security boundary. An attacker who
-intercepts it still cannot read or forge VPN traffic, but they can confirm and disrupt the
-tunnel, so switch it on for servers whose certificate actually validates.
+```
+/system/bin/ndk_translation_program_runner_binfmt_misc_arm64
+/data/app/.../lib/arm64/libwstunnel.so      <- argv[1]
+/data/app/.../lib/arm64/libwstunnel.so      <- argv[2], the real argv[0]
+```
+
+Matching `argv[0]` alone silently finds nothing, which is why orphan cleanup checks every
+argument. On real hardware the naive version works — the emulator exposed a fragility that would
+not have shown up otherwise.
+
+**wireguard-go does not survive the translator.** `libwg-go.so` dies with `SIGILL` inside
+`berberis::UndefinedInsnThunk` — an instruction Berberis does not implement. Debug builds
+therefore also carry `x86_64` so the WireGuard libraries run natively while wstunnel keeps being
+translated; release builds stay arm64-only. The arm64 wstunnel binary is staged into the x86_64
+folder by the `emulatorWstunnelBinary` Gradle task rather than committed twice.
+
+The WireGuard bring-up test needs VPN consent, which cannot be clicked from a test:
+
+```powershell
+adb shell appops set com.github.jaui.wgtun.debug ACTIVATE_VPN allow
+```
+
+Without it that test skips rather than fails.
+
+---
 
 ## Throughput: MTU 1280 vs 1420
 
 Measured with `iperf3` from `adb shell` through a real tunnel, emulator → wss:443 → server.
-Three runs each, download direction (`-R`), 12 s per run:
+Three runs each, download direction, 12 s per run:
 
 | MTU | runs (Mbit/s) | mean | spread |
 |---|---|---|---|
@@ -219,42 +297,29 @@ Upload was 2.00 vs 1.97 Mbit/s — identical, and clearly capped by something el
 first single run seemed to show was noise. 1280 stays the default: it matches the server's `wg0`,
 it is the safe value against fragmentation, and it costs nothing here.
 
-Two caveats before generalising this. The measurement ran through the emulator's NAT on a guest
+Two caveats before generalising. The measurement ran through the emulator's NAT on a guest
 network whose uplink looks like the real ceiling (the ~20/2 Mbit/s asymmetry is not the tunnel).
 And a mobile path with a smaller path MTU is exactly where 1420 would start to fragment and 1280
-would pull ahead — this measurement cannot see that. The field is there so it can be re-measured
-rather than argued about.
+would pull ahead — this measurement cannot see that. The field is configurable so it can be
+re-measured rather than argued about.
 
-Note that the throughput cannot be measured from inside the app: its own package is in
-`ExcludedApplications`, so any socket it opens bypasses the tunnel it just built. Measure from
-`adb shell` or a separate app.
+---
 
-## The wstunnel binary
+## Layout
 
-`app/src/main/jniLibs/arm64-v8a/libwstunnel.so` is the upstream **v10.6.2** `android_arm64`
-release binary, committed as-is so the repo builds without network access.
-
-To re-fetch or bump it:
-
-```powershell
-pwsh tools/fetch-wstunnel.ps1          # download, verify SHA256 + ELF header, install
-pwsh tools/fetch-wstunnel.ps1 -Verify  # only check the committed binary
-```
-
-Two things about that file are load-bearing:
-
-- **The `lib*.so` name.** `nativeLibraryDir` is the only directory an unrooted app may execute
-  from since Android 10, and only files matching that pattern are extracted there.
-- **`packaging { jniLibs { useLegacyPackaging = true } }`** in `app/build.gradle.kts`. Without it
-  the binary stays compressed inside the APK and is never unpacked — there would be nothing to run.
-
-## ABI support
-
-arm64-v8a only. Upstream publishes an `android_arm64` build and nothing else, so `armeabi-v7a`
-and `x86_64` would require cross-compiling wstunnel from its Rust sources. A standard x86_64
-emulator therefore cannot run this app's tunnel.
+| Path | What |
+|---|---|
+| `data/Profile.kt` | the Room entity, and the wstunnel command line built from it |
+| `data/ConfigImporter.kt` | ZIP / `.conf` import, with caps against untrusted archives |
+| `data/ProfileRepository.kt` | profile store plus the single active-profile pointer |
+| `data/LegacySettings.kt` | one-time migration from the pre-profile DataStore |
+| `tunnel/WstunnelProcess.kt` | child process, output pump, ready marker, orphan cleanup |
+| `tunnel/WgConfigTransformer.kt` | the rewrite table above |
+| `service/TunnelService.kt` | start order, DEGRADED with backoff, notification |
+| `service/TunnelTileService.kt` | quick-settings tile |
+| `ui/` | Compose screen, cards, import dialog |
 
 ## Licences
 
-- wstunnel — see `tools/download/LICENSE` after fetching, or the upstream repository
+- wstunnel — see the upstream repository
 - `com.wireguard.android:tunnel` — Apache 2.0 (only the official WireGuard *UI* is GPLv2)

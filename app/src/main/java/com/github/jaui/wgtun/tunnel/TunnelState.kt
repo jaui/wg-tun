@@ -5,7 +5,7 @@ package com.github.jaui.wgtun.tunnel
  *
  * [WS_UP] is a legitimate resting state, not just a step on the way to [WG_UP]: without a
  * WireGuard config the app is a pure transport and the official WireGuard app drives the
- * tunnel, which is exactly what phase 1 delivered. Phase 4 adds DEGRADED with backoff restarts.
+ * tunnel. Both arrangements are supported.
  */
 enum class TunnelState {
     IDLE,

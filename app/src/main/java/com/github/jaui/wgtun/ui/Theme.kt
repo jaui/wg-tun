@@ -21,6 +21,13 @@ private val DarkColors = darkColorScheme(
     secondary = Color(0xFFB4C9DE),
 )
 
+/**
+ * Material 3 theme for the whole app.
+ *
+ * Uses the system's dynamic colours from Android 12 on, falling back to a fixed blue below —
+ * the fallback exists because [dynamicLightColorScheme] simply does not exist before API 31,
+ * not as a style preference.
+ */
 @Composable
 fun WgTunTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),

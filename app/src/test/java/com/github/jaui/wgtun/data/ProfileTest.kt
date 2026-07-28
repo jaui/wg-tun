@@ -7,6 +7,14 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/**
+ * The wstunnel command line, built from a profile.
+ *
+ * This is the one place where a mistake is invisible until a connection silently fails: a
+ * misplaced argument, a flag passed empty, or a secret left unredacted in the log all look fine
+ * in the UI. Each test therefore pins one concrete property of the produced argument list rather
+ * than comparing the whole thing, so a deliberate addition does not fail everything at once.
+ */
 class ProfileTest {
 
     private val valid = Profile(
