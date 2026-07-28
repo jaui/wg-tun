@@ -8,14 +8,15 @@ phased roadmap.
 
 ## Status
 
-**Phase 2 complete — WireGuard runs inside the app.** Paste an exported `.conf` and the whole
-connection is driven from here: wstunnel comes up first, and only once it reports its local UDP
-listener does WireGuard start on top of it.
+**Phase 3 complete — import, then connect.** Import the WireGuard app's ZIP export (or a single
+`.conf`) and the whole connection is driven from here: wstunnel comes up first, and only once it
+reports its local UDP listener does WireGuard start on top of it.
 
-Leaving the config field empty keeps the phase 1 arrangement — the app is then a pure transport
-and the official WireGuard app drives the tunnel. Both are supported.
+Leaving the config empty keeps the phase 1 arrangement — the app is then a pure transport and
+the official WireGuard app drives the tunnel. Both are supported.
 
-Phases 3–4 (ZIP import, multiple profiles, backoff restarts) are not implemented yet.
+Phase 4 (multiple profiles in Room, backoff restarts, quick-settings tile) is not implemented yet;
+there is still exactly one configuration at a time.
 
 ## Using it
 
@@ -23,9 +24,9 @@ Phases 3–4 (ZIP import, multiple profiles, backoff restarts) are not implement
 2. Enter the server URL, e.g. `wss://<host>:443`. The HTTP upgrade path prefix is **optional** —
    fill it in only if the server was started with one.
 3. Either:
-   - **paste an exported WireGuard `.conf`** into the WireGuard field and press *Start*. Confirm
+   - **import the WireGuard app's ZIP export** (or paste a `.conf`) and press *Start*. Confirm
      the VPN dialog. The state chip goes to *Connected*. Endpoint, MTU, keepalive and the
-     excluded package are rewritten for you — paste the original file unchanged; or
+     excluded package are rewritten for you — import the original file unchanged; or
    - **leave it empty** and press *Start* for transport-only mode. The chip goes to
      *Transport up*; then point the official WireGuard app at `127.0.0.1:51820` with `MTU 1280`.
 
@@ -42,9 +43,25 @@ eventually kill the transport in the background.
 | `ListenPort` | dropped | would collide with the local listener |
 | `PersistentKeepalive` | 25 | holds the UDP session open through the tunnel |
 
-The pasted text is stored verbatim and the tunnelled variant is derived on each start, so the
+The imported text is stored verbatim and the tunnelled variant is derived on each start, so the
 original stays the source of truth. Multi-peer configs are rejected for now: only one endpoint
 can be pointed at the local listener.
+
+### What the import does and does not fill in
+
+The ZIP export is flat — one `.conf` per tunnel, file name = tunnel name. Every entry is parsed
+with the WireGuard library's own parser; a broken one is reported next to the others rather than
+failing the whole import, and names are trimmed to WireGuard's rules (15 characters from
+`[a-zA-Z0-9_=+.-]`) with the rename shown.
+
+From the original `Endpoint`, **only the host** is used, and only to pre-fill an empty server
+field, as `wss://<host>:443`. Two things are deliberately not derived from it:
+
+- **the port** — the endpoint port is WireGuard's UDP port and says nothing about where wstunnel
+  listens, so 443 is assumed;
+- **`remoteHost` / `remotePort`** — the server runs with `--restrict-to localhost:51820`, so from
+  its point of view the forwarding target is its own loopback. Taking the public address from the
+  config would produce a setting that looks right and never works.
 
 ## Build
 

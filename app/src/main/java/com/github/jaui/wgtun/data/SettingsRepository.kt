@@ -32,6 +32,7 @@ class SettingsRepository(private val context: Context) {
         val rustLog = stringPreferencesKey("rust_log")
         val wgConfig = stringPreferencesKey("wg_config")
         val mtu = intPreferencesKey("mtu")
+        val tunnelName = stringPreferencesKey("tunnel_name")
     }
 
     val config: Flow<WstunnelConfig> = context.dataStore.data.map { prefs ->
@@ -46,6 +47,7 @@ class SettingsRepository(private val context: Context) {
             rustLog = prefs[Keys.rustLog] ?: defaults.rustLog,
             wgConfig = prefs[Keys.wgConfig] ?: defaults.wgConfig,
             mtu = prefs[Keys.mtu] ?: defaults.mtu,
+            tunnelName = prefs[Keys.tunnelName] ?: defaults.tunnelName,
         )
     }
 
@@ -62,6 +64,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.rustLog] = config.rustLog
             prefs[Keys.wgConfig] = config.wgConfig
             prefs[Keys.mtu] = config.mtu
+            prefs[Keys.tunnelName] = config.tunnelName
         }
     }
 }

@@ -1,10 +1,16 @@
 package com.github.jaui.wgtun.tunnel
 
+import com.github.jaui.wgtun.data.ConfigImporter
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 /**
  * Checks the transformer against the operator's own exported configs in `config/`.
@@ -67,5 +73,38 @@ class RealConfigRealityCheckTest {
             generatedPeer.endpoint.get().host to generatedPeer.endpoint.get().port,
         )
         assertEquals(referencePeer.persistentKeepalive, generatedPeer.persistentKeepalive)
+    }
+
+    /**
+     * Feeds the real configs through the importer the same way the WireGuard app's ZIP export
+     * would: flat, one `.conf` per tunnel, file name = tunnel name.
+     */
+    @Test
+    fun theRealConfigsSurviveAZipImport() {
+        assumeTrue("config/*.conf not present - skipping", direct.exists() && tunnelledByHand.exists())
+
+        val zipped = ByteArrayOutputStream()
+        ZipOutputStream(zipped).use { zip ->
+            listOf(direct, tunnelledByHand).forEach { file ->
+                zip.putNextEntry(ZipEntry(file.name))
+                zip.write(file.readBytes())
+                zip.closeEntry()
+            }
+        }
+
+        val result = ConfigImporter.import(ByteArrayInputStream(zipped.toByteArray()), null)
+
+        assertEquals("both configs should import cleanly", 2, result.usable.size)
+        assertEquals(setOf("wg", "wg-tunnel"), result.usable.map { it.name }.toSet())
+
+        // The direct config still carries the public endpoint; the host pre-fills the server
+        // field, while the forwarding target stays untouched at the server's own loopback.
+        val fromDirect = result.usable.single { it.name == "wg" }
+        assertNotNull("the endpoint host should be available for pre-filling", fromDirect.endpointHost)
+        assertEquals(direct.readText(), fromDirect.originalText)
+
+        // And the imported text must still transform into something usable.
+        val transformed = WgConfigTransformer.tunnelled(fromDirect.originalText, LOCAL_PORT, OWN_PACKAGE)
+        assertEquals("127.0.0.1", transformed.peers.single().endpoint.get().host)
     }
 }

@@ -4,8 +4,12 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.PowerManager
+import android.provider.OpenableColumns
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -25,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
@@ -63,8 +68,12 @@ import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.github.jaui.wgtun.data.ConfigImporter
+import com.github.jaui.wgtun.data.ImportResult
+import com.github.jaui.wgtun.data.ImportedTunnel
 import com.github.jaui.wgtun.data.SettingsRepository
 import com.github.jaui.wgtun.service.TunnelService
+import com.github.jaui.wgtun.tunnel.WgTunnel
 import com.github.jaui.wgtun.tunnel.LogBuffer
 import com.github.jaui.wgtun.tunnel.TunnelState
 import com.github.jaui.wgtun.tunnel.WgConfigTransformer
@@ -83,6 +92,27 @@ fun MainScreen(ensureVpnPermission: ((Boolean) -> Unit) -> Unit = { it(true) }) 
     val logLines by LogBuffer.snapshot.collectAsStateWithLifecycle()
 
     var form by remember { mutableStateOf<FormState?>(null) }
+    var importResult by remember { mutableStateOf<ImportResult?>(null) }
+    var importError by remember { mutableStateOf<String?>(null) }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        importError = null
+        runCatching {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                ConfigImporter.import(stream, uri.displayName(context))
+            } ?: error("The selected file could not be opened.")
+        }.onSuccess { result ->
+            val single = result.usable.singleOrNull()
+            // Skip the dialog only when there is exactly one usable tunnel and nothing to
+            // explain -- otherwise the user should see what was dropped and why.
+            if (single != null && result.tunnels.size == 1 && result.skipped.isEmpty()) {
+                form = form?.applyImported(single)
+            } else {
+                importResult = result
+            }
+        }.onFailure { importError = it.message ?: "Import failed." }
+    }
 
     // Load persisted settings once; afterwards the form is the source of truth so that typing
     // is not fought by the flow emitting on every save.
@@ -123,6 +153,8 @@ fun MainScreen(ensureVpnPermission: ((Boolean) -> Unit) -> Unit = { it(true) }) 
                 form = current,
                 enabled = !state.isActive,
                 onChange = { form = it },
+                onImport = { picker.launch(IMPORT_MIME_TYPES) },
+                importError = importError,
             )
 
             Row(
@@ -158,8 +190,39 @@ fun MainScreen(ensureVpnPermission: ((Boolean) -> Unit) -> Unit = { it(true) }) 
 
             LogCard(lines = logLines)
         }
+
+        importResult?.let { result ->
+            ImportDialog(
+                result = result,
+                onPick = { tunnel ->
+                    form = form?.applyImported(tunnel)
+                    importResult = null
+                },
+                onDismiss = { importResult = null },
+            )
+        }
     }
 }
+
+/**
+ * WireGuard exports are ZIPs, but people also hand around single `.conf` files, and file
+ * providers are inconsistent about the MIME type they report for either. The importer sniffs the
+ * actual content, so the filter here is only about what the picker offers.
+ */
+private val IMPORT_MIME_TYPES = arrayOf(
+    "application/zip",
+    "application/x-zip-compressed",
+    "application/octet-stream",
+    "text/plain",
+    "*/*",
+)
+
+private fun Uri.displayName(context: Context): String? =
+    context.contentResolver.query(this, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+        ?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+        ?: lastPathSegment?.substringAfterLast('/')
 
 @Composable
 internal fun StatusCard(state: TunnelState, error: String?) {
@@ -292,7 +355,13 @@ internal fun SettingsCard(form: FormState, enabled: Boolean, onChange: (FormStat
 }
 
 @Composable
-internal fun WireGuardCard(form: FormState, enabled: Boolean, onChange: (FormState) -> Unit) {
+internal fun WireGuardCard(
+    form: FormState,
+    enabled: Boolean,
+    onChange: (FormState) -> Unit,
+    onImport: () -> Unit = {},
+    importError: String? = null,
+) {
     // Validate as the user types: a config that only fails at Start, after the transport is
     // already up, is a much worse place to find out.
     val problem = remember(form.wgConfig) {
@@ -327,11 +396,41 @@ internal fun WireGuardCard(form: FormState, enabled: Boolean, onChange: (FormSta
                 )
             }
             Text(
-                "Paste an exported .conf to run WireGuard from this app. Endpoint, MTU, " +
-                    "keepalive and the excluded package are rewritten automatically — paste " +
+                "Import the WireGuard app's ZIP export, or paste a .conf. Endpoint, MTU, " +
+                    "keepalive and the excluded package are rewritten automatically — import " +
                     "the original unchanged.",
                 style = MaterialTheme.typography.bodySmall,
             )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onImport,
+                    enabled = enabled,
+                    modifier = Modifier.testTag(TAG_IMPORT),
+                ) {
+                    Icon(Icons.Default.FolderOpen, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Import .zip / .conf")
+                }
+                if (form.wgConfig.isNotBlank()) {
+                    Text(
+                        form.tunnelName,
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.testTag(TAG_TUNNEL_NAME),
+                    )
+                }
+            }
+
+            if (importError != null) {
+                Text(
+                    importError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             OutlinedTextField(
                 value = form.wgConfig,
                 onValueChange = { onChange(form.copy(wgConfig = it)) },
@@ -484,6 +583,8 @@ internal const val TAG_REMOTE_PORT = "field:remotePort"
 internal const val TAG_REMOTE_HOST = "field:remoteHost"
 internal const val TAG_WG_CONFIG = "field:wgConfig"
 internal const val TAG_MTU = "field:mtu"
+internal const val TAG_IMPORT = "action:import"
+internal const val TAG_TUNNEL_NAME = "label:tunnelName"
 
 /** String-backed mirror of [WstunnelConfig] so half-typed numbers do not blow up. */
 internal data class FormState(
@@ -496,6 +597,7 @@ internal data class FormState(
     val rustLog: String,
     val wgConfig: String = "",
     val mtu: String = WgConfigTransformer.TUNNELLED_MTU.toString(),
+    val tunnelName: String = WgTunnel.DEFAULT_NAME,
 ) {
     fun toConfig() = WstunnelConfig(
         serverUrl = serverUrl,
@@ -507,6 +609,29 @@ internal data class FormState(
         rustLog = rustLog,
         wgConfig = wgConfig,
         mtu = mtu.toIntOrNull() ?: WgConfigTransformer.TUNNELLED_MTU,
+        tunnelName = tunnelName,
+    )
+
+    /**
+     * Takes over an imported tunnel.
+     *
+     * Only the host of the original `Endpoint` is used, and only to pre-fill an empty server
+     * field. `remoteHost` and `remotePort` are deliberately left alone: the wstunnel server runs
+     * with `--restrict-to localhost:51820`, so from its point of view the forwarding target is
+     * its own loopback — deriving it from the public address in the config would produce a
+     * setting that looks plausible and never works.
+     *
+     * The port is guessed as 443 rather than taken from the endpoint, because the endpoint port
+     * is WireGuard's UDP port, not the wstunnel one. An existing entry is never overwritten.
+     */
+    fun applyImported(tunnel: ImportedTunnel): FormState = copy(
+        wgConfig = tunnel.originalText,
+        tunnelName = tunnel.name,
+        serverUrl = when {
+            serverUrl.isNotBlank() -> serverUrl
+            tunnel.endpointHost != null -> "wss://${tunnel.endpointHost}:443"
+            else -> serverUrl
+        },
     )
 
     companion object {
@@ -520,6 +645,7 @@ internal data class FormState(
             rustLog = config.rustLog,
             wgConfig = config.wgConfig,
             mtu = config.mtu.toString(),
+            tunnelName = config.tunnelName,
         )
     }
 }

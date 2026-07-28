@@ -82,7 +82,12 @@ class TunnelService : Service() {
 
     /** Constructed lazily — instantiating it loads the wireguard-go native library. */
     private val backend: GoBackend by lazy { GoBackend(this) }
-    private val wgTunnel = WgTunnel()
+
+    /**
+     * Recreated per start so an imported tunnel keeps its own name — the name becomes the
+     * interface name, so it is not cosmetic.
+     */
+    private var wgTunnel = WgTunnel()
     private var wireGuardUp = false
 
     override fun onCreate() {
@@ -200,6 +205,7 @@ class TunnelService : Service() {
         )
 
         try {
+            wgTunnel = WgTunnel(WgTunnel.sanitiseName(config.tunnelName))
             backend.setState(wgTunnel, Tunnel.State.UP, tunnelled)
             wireGuardUp = true
             setState(TunnelState.WG_UP, notify = true)

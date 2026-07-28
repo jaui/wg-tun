@@ -33,6 +33,8 @@ data class WstunnelConfig(
      * a collapse in throughput rather than an outright failure.
      */
     val mtu: Int = WgConfigTransformer.TUNNELLED_MTU,
+    /** Interface name for the WireGuard tunnel; taken from the imported file name. */
+    val tunnelName: String = WgTunnel.DEFAULT_NAME,
 ) {
     /** Whether this app should bring up its own WireGuard tunnel, or act as transport only. */
     val managesWireGuard: Boolean get() = wgConfig.isNotBlank()
