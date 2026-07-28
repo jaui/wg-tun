@@ -1,6 +1,7 @@
 package com.github.jaui.wgtun.tunnel
 
 import android.content.Context
+import com.github.jaui.wgtun.data.Profile
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
@@ -42,7 +43,7 @@ class WstunnelProcessTest {
     private val binary: File
         get() = File(context.applicationInfo.nativeLibraryDir, "libwstunnel.so")
 
-    private fun config() = WstunnelConfig(
+    private fun config() = Profile(
         serverUrl = "ws://127.0.0.1:$SERVER_PORT",
         pathPrefix = "instrumentation-test",
         localPort = LOCAL_UDP_PORT,

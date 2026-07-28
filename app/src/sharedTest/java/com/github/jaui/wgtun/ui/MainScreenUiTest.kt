@@ -43,7 +43,9 @@ class MainScreenUiTest {
 
     @Test
     fun transportOnlyStateIsLabelledAsSuch() {
-        compose.setContent { WgTunTheme { StatusCard(state = TunnelState.WS_UP, error = null) } }
+        compose.setContent {
+            WgTunTheme { StatusCard(state = TunnelState.WS_UP, error = null, profileName = null) }
+        }
         compose.onNodeWithText("Transport up").assertIsDisplayed()
         // The distinction matters: at WS_UP the official WireGuard app still has to be told
         // to connect, at WG_UP nothing further is needed.
@@ -52,15 +54,30 @@ class MainScreenUiTest {
 
     @Test
     fun fullyConnectedStateIsLabelledAsSuch() {
-        compose.setContent { WgTunTheme { StatusCard(state = TunnelState.WG_UP, error = null) } }
+        compose.setContent {
+            WgTunTheme { StatusCard(state = TunnelState.WG_UP, error = null, profileName = "Home") }
+        }
         compose.onNodeWithText("Connected").assertIsDisplayed()
+        compose.onNodeWithText("Home").assertIsDisplayed()
+    }
+
+    @Test
+    fun degradedStateExplainsThatWireGuardStaysUp() {
+        compose.setContent {
+            WgTunTheme {
+                StatusCard(state = TunnelState.DEGRADED, error = null, profileName = null)
+            }
+        }
+        compose.onNodeWithText("Reconnecting").assertIsDisplayed()
+        // Leaving WireGuard up across a transport hiccup is deliberate, so it must be said.
+        compose.onNodeWithText("left", substring = true).assertIsDisplayed()
     }
 
     @Test
     fun statusCardSurfacesTheFailureReason() {
         compose.setContent {
             WgTunTheme {
-                StatusCard(state = TunnelState.FAILED, error = "wstunnel exited with code 1.")
+                StatusCard(state = TunnelState.FAILED, error = "wstunnel exited with code 1.", profileName = null)
             }
         }
         compose.onNodeWithText("Failed").assertIsDisplayed()
@@ -70,7 +87,7 @@ class MainScreenUiTest {
     @Test
     fun settingsFieldsAreLockedWhileTheTunnelIsUp() {
         compose.setContent {
-            WgTunTheme { SettingsCard(form = form, enabled = false, onChange = {}) }
+            WgTunTheme { ServerCard(form = form, enabled = false, onChange = {}) }
         }
         compose.onNodeWithTag(TAG_SERVER_URL).assertIsNotEnabled()
         compose.onNodeWithTag(TAG_PATH_PREFIX).assertIsNotEnabled()
@@ -79,7 +96,7 @@ class MainScreenUiTest {
     @Test
     fun settingsFieldsAreEditableWhenIdle() {
         compose.setContent {
-            WgTunTheme { SettingsCard(form = form, enabled = true, onChange = {}) }
+            WgTunTheme { ServerCard(form = form, enabled = true, onChange = {}) }
         }
         compose.onNodeWithTag(TAG_SERVER_URL).assertIsEnabled()
     }
@@ -92,7 +109,7 @@ class MainScreenUiTest {
             // what was typed and the test would assert against a frozen value.
             var state by remember { mutableStateOf(form) }
             WgTunTheme {
-                SettingsCard(
+                ServerCard(
                     form = state,
                     enabled = true,
                     onChange = { state = it; latest = it },
@@ -112,7 +129,7 @@ class MainScreenUiTest {
         compose.setContent {
             var state by remember { mutableStateOf(form) }
             WgTunTheme {
-                SettingsCard(
+                ServerCard(
                     form = state,
                     enabled = true,
                     onChange = { state = it; latest = it },

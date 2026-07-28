@@ -1,6 +1,7 @@
 package com.github.jaui.wgtun.tunnel
 
 import android.content.Context
+import com.github.jaui.wgtun.data.Profile
 import android.util.Base64
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -72,7 +73,7 @@ class RealServerE2ETest {
 
         val wgConfigText = String(Base64.decode(wgConfigB64, Base64.DEFAULT))
 
-        val wstunnelConfig = WstunnelConfig(
+        val Profile = Profile(
             serverUrl = serverUrl,
             pathPrefix = args.getString("pathPrefix").orEmpty(),
             localPort = LOCAL_PORT,
@@ -86,7 +87,7 @@ class RealServerE2ETest {
         val process = WstunnelProcess(context)
         transport = process
         process.killOrphans()
-        process.start(wstunnelConfig) { code, requested ->
+        process.start(Profile) { code, requested ->
             Log.i(TAG, "wstunnel exited code=$code requested=$requested")
         }
         val ready = withTimeoutOrNull(READY_TIMEOUT_MS) {

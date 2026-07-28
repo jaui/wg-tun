@@ -1,6 +1,7 @@
 package com.github.jaui.wgtun.tunnel
 
 import android.content.Context
+import com.github.jaui.wgtun.data.Profile
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.wireguard.android.backend.GoBackend
@@ -102,7 +103,7 @@ class WireGuardBringUpTest {
 
     @Test
     fun wireGuardComesUpOnTopOfTheTransport() = runBlocking {
-        val wstunnelConfig = WstunnelConfig(
+        val Profile = Profile(
             serverUrl = "ws://127.0.0.1:$SERVER_PORT",
             pathPrefix = "",
             localPort = LOCAL_UDP_PORT,
@@ -114,7 +115,7 @@ class WireGuardBringUpTest {
 
         val process = WstunnelProcess(context)
         transport = process
-        process.start(wstunnelConfig) { _, _ -> }
+        process.start(Profile) { _, _ -> }
 
         val ready = withTimeoutOrNull(STARTUP_TIMEOUT_MS) {
             runCatching { process.ready.await() }.isSuccess

@@ -19,10 +19,19 @@ enum class TunnelState {
     /** Transport is up and carrying our own WireGuard tunnel. */
     WG_UP,
 
+    /**
+     * The wstunnel process died without being asked to. The tunnel is meant to be up, so a
+     * restart is pending with backoff. WireGuard is deliberately left running: its endpoint is
+     * loopback, so it simply resumes once the transport returns, and tearing the VPN down would
+     * drop every connection over a hiccup that usually lasts a second.
+     */
+    DEGRADED,
+
     STOPPING,
     FAILED,
     ;
 
     val isBusy: Boolean get() = this == STARTING || this == STOPPING
-    val isActive: Boolean get() = this == STARTING || this == WS_UP || this == WG_UP
+    val isActive: Boolean
+        get() = this == STARTING || this == WS_UP || this == WG_UP || this == DEGRADED
 }

@@ -2,6 +2,7 @@ package com.github.jaui.wgtun.tunnel
 
 import android.content.Context
 import android.util.Log
+import com.github.jaui.wgtun.data.Profile
 import kotlinx.coroutines.CompletableDeferred
 import java.io.BufferedReader
 import java.io.File
@@ -53,7 +54,7 @@ class WstunnelProcess(private val context: Context) {
      *
      * @throws IllegalStateException if the binary is missing or not executable
      */
-    fun start(config: WstunnelConfig, onExit: (exitCode: Int, requested: Boolean) -> Unit) {
+    fun start(config: Profile, onExit: (exitCode: Int, requested: Boolean) -> Unit) {
         check(!isRunning) { "wstunnel is already running" }
 
         val binary = binary

@@ -8,15 +8,38 @@ phased roadmap.
 
 ## Status
 
-**Phase 3 complete — import, then connect.** Import the WireGuard app's ZIP export (or a single
-`.conf`) and the whole connection is driven from here: wstunnel comes up first, and only once it
-reports its local UDP listener does WireGuard start on top of it.
+**Phase 4 complete.** Profiles are stored in Room, the transport restarts itself with backoff
+when it drops, and a quick-settings tile toggles the active profile.
 
-Leaving the config empty keeps the phase 1 arrangement — the app is then a pure transport and
-the official WireGuard app drives the tunnel. Both are supported.
+Import the WireGuard app's ZIP export (or a single `.conf`) and the whole connection is driven
+from here: wstunnel comes up first, and only once it reports its local UDP listener does
+WireGuard start on top of it. Leaving the config empty keeps the phase 1 arrangement — the app
+is then a pure transport and the official WireGuard app drives the tunnel.
 
-Phase 4 (multiple profiles in Room, backoff restarts, quick-settings tile) is not implemented yet;
-there is still exactly one configuration at a time.
+### Profiles
+
+Each profile holds its own transport settings and WireGuard config, plus a **Route through
+wstunnel** switch: off runs WireGuard straight at its original endpoint with nothing rewritten,
+which is the same tunnel without the transport.
+
+**Only one profile can be active at a time**, and that is not a policy choice: `GoBackend` tears
+down a running tunnel before bringing up another, and Android permits a single `VpnService`.
+The active profile is therefore stored once, not as a per-row flag that could contradict itself.
+
+An existing single configuration from phases 1–3 is migrated into the profile table on first
+launch, so an upgrade does not silently present an empty app.
+
+### State machine
+
+```
+IDLE → STARTING → WS_UP → WG_UP
+                    ↘ DEGRADED (wstunnel died) → restart with backoff
+```
+
+`WS_UP` is a resting state, not just a step: without a WireGuard config the app is a pure
+transport. In `DEGRADED` the WireGuard interface is deliberately **left up** — its endpoint is
+loopback, so it resumes by itself once the transport returns, and tearing it down would drop
+every connection over an outage that is usually momentary.
 
 ## Using it
 
@@ -148,6 +171,19 @@ Confirm the image really advertises the ABI before trusting a result:
 ```powershell
 adb shell getprop ro.product.cpu.abilist   # must contain arm64-v8a
 ```
+
+## TLS certificate verification is off by default
+
+wstunnel does not verify the server certificate unless `--tls-verify-certificate` is passed, and
+this app follows that default. That was measured, not assumed: with the flag, wstunnel loops
+forever on `Doing TLS handshake` and never completes the upgrade; the identical run without it
+connects on the first attempt.
+
+Defaulting it on would therefore have broken every existing setup. It is defensible here in a way
+it would not be for an ordinary HTTPS client — WireGuard inside the tunnel authenticates and
+encrypts end to end, so the transport's TLS is not the security boundary. An attacker who
+intercepts it still cannot read or forge VPN traffic, but they can confirm and disrupt the
+tunnel, so switch it on for servers whose certificate actually validates.
 
 ## Throughput: MTU 1280 vs 1420
 

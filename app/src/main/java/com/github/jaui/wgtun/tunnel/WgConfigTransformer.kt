@@ -58,6 +58,14 @@ object WgConfigTransformer {
             .build()
     }
 
+    /**
+     * The config exactly as written, for a profile that connects directly rather than through
+     * wstunnel. Nothing is rewritten: there is no local listener to point at and no routing loop
+     * to break, so the original endpoint and MTU are what should be used.
+     */
+    fun verbatim(original: String): Config =
+        Config.parse(BufferedReader(StringReader(original)))
+
     private fun rewriteInterface(original: Interface, ownPackage: String, mtu: Int): Interface {
         val builder = Interface.Builder()
             .setKeyPair(original.keyPair)

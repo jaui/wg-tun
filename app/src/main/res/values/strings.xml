@@ -3,4 +3,5 @@
     <string name="app_name">wg-tun</string>
     <string name="notification_channel_name">Tunnel status</string>
     <string name="notification_channel_description">Shows whether the wstunnel transport is running.</string>
+    <string name="tile_label">wg-tun</string>
 </resources>
