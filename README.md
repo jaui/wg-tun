@@ -89,11 +89,29 @@ field, as `wss://<host>:443`. Two things are deliberately not derived from it:
 ## Build
 
 ```powershell
-.\gradlew.bat :app:assembleDebug
+.\gradlew.bat :app:assembleDebug      # emulator-capable, carries x86_64 too
+.\gradlew.bat :app:assembleRelease    # arm64-only, signed if keystore.properties exists
 ```
 
 Requires JDK 17+ (JDK 21 is used here) and an Android SDK with platform 37.
 Gradle, AGP and Kotlin versions are pinned in [gradle/libs.versions.toml](gradle/libs.versions.toml).
+
+### Signing the release
+
+`keystore.properties` in the repository root supplies the signing material:
+
+```properties
+storeFile=C:/dev/wg-tun/keystore/wgtun-release.jks
+storePassword=...
+keyAlias=wgtun
+keyPassword=...
+```
+
+Both that file and `keystore/` are gitignored. Without them the release build still succeeds,
+just unsigned — so a fresh clone is not blocked.
+
+**Keep the keystore.** Android only accepts an update signed with the same key; losing it means
+the app can be reinstalled from scratch but never upgraded in place.
 
 ## Tests
 

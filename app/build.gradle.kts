@@ -1,4 +1,8 @@
 // AGP 9 compiles Kotlin itself -- applying org.jetbrains.kotlin.android on top is rejected.
+// Explicit: inside the Gradle Kotlin DSL the `java` extension shadows the java package, so
+// java.util.Properties cannot be referenced by its fully qualified name.
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -15,6 +19,19 @@ room {
 /** Generated, not committed — see [emulatorWstunnelBinary]. */
 val EMULATOR_JNILIBS_DIR = "build/generated/emulatorJniLibs"
 
+/**
+ * Release signing material, kept out of version control.
+ *
+ * Absent on a fresh clone, in which case the release build stays unsigned rather than failing —
+ * anyone can still build and run debug.
+ */
+val keystorePropertiesFile = rootProject.file("keystore.properties")
+val keystoreProperties = Properties().apply {
+    if (keystorePropertiesFile.exists()) {
+        keystorePropertiesFile.inputStream().use { load(it) }
+    }
+}
+
 android {
     namespace = "com.github.jaui.wgtun"
     compileSdk = libs.versions.compileSdk.get().toInt()
@@ -23,8 +40,8 @@ android {
         applicationId = "com.github.jaui.wgtun"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 1
-        versionName = "0.1.0-phase1"
+        versionCode = 4
+        versionName = "0.4.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // Upstream wstunnel only publishes an android_arm64 build, and this is the only ABI
@@ -32,6 +49,17 @@ android {
         // dragging in .so files for ABIs we cannot serve anyway.
         ndk {
             abiFilters += "arm64-v8a"
+        }
+    }
+
+    signingConfigs {
+        if (keystorePropertiesFile.exists()) {
+            create("release") {
+                storeFile = file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
         }
     }
 
@@ -57,6 +85,7 @@ android {
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfigs.findByName("release")?.let { signingConfig = it }
         }
     }
 

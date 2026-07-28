@@ -28,6 +28,16 @@ config/
 *.conf
 !**/src/**/*.conf
 
+# Release signing material. Committing this would hand anyone the ability to publish an
+# update that Android accepts as genuine.
+keystore/
+keystore.properties
+*.jks
+*.keystore
+
+# Built artefacts staged for hand-off; rebuildable, so not worth versioning.
+dist/
+
 # OS
 Thumbs.db
 .DS_Store
