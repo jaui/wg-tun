@@ -132,6 +132,32 @@ Confirm the image really advertises the ABI before trusting a result:
 adb shell getprop ro.product.cpu.abilist   # must contain arm64-v8a
 ```
 
+## Throughput: MTU 1280 vs 1420
+
+Measured with `iperf3` from `adb shell` through a real tunnel, emulator → wss:443 → server.
+Three runs each, download direction (`-R`), 12 s per run:
+
+| MTU | runs (Mbit/s) | mean | spread |
+|---|---|---|---|
+| 1280 | 20.8 / 19.2 / 19.4 | **19.8** | 1.6 |
+| 1420 | 21.9 / 19.7 / 16.9 | **19.5** | 5.0 |
+
+Upload was 2.00 vs 1.97 Mbit/s — identical, and clearly capped by something else on that path.
+
+**No measurable difference.** The 1420 spread alone swallows the gap, so the ~14 % edge that the
+first single run seemed to show was noise. 1280 stays the default: it matches the server's `wg0`,
+it is the safe value against fragmentation, and it costs nothing here.
+
+Two caveats before generalising this. The measurement ran through the emulator's NAT on a guest
+network whose uplink looks like the real ceiling (the ~20/2 Mbit/s asymmetry is not the tunnel).
+And a mobile path with a smaller path MTU is exactly where 1420 would start to fragment and 1280
+would pull ahead — this measurement cannot see that. The field is there so it can be re-measured
+rather than argued about.
+
+Note that the throughput cannot be measured from inside the app: its own package is in
+`ExcludedApplications`, so any socket it opens bypasses the tunnel it just built. Measure from
+`adb shell` or a separate app.
+
 ## The wstunnel binary
 
 `app/src/main/jniLibs/arm64-v8a/libwstunnel.so` is the upstream **v10.6.2** `android_arm64`
