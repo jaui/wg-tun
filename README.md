@@ -103,6 +103,22 @@ adb shell appops set com.github.jaui.wgtun.debug ACTIVATE_VPN allow
 
 Without it that test skips rather than fails.
 
+### End-to-end against a real server
+
+`RealServerE2ETest` is the only test that proves the whole chain: it waits for wireguard-go to
+report an actual handshake and non-zero received bytes. It skips unless a server and config are
+supplied, and it never writes the config to the app's DataStore, so no key material is left on
+the device.
+
+```powershell
+$b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes('C:\dev\wg-tun\config\wg.conf'))
+adb shell "am instrument -w \
+  -e class com.github.jaui.wgtun.tunnel.RealServerE2ETest \
+  -e serverUrl 'wss://<host>:443' -e wgConfigB64 '$b64' -e mtu 1280 \
+  com.github.jaui.wgtun.debug.test/androidx.test.runner.AndroidJUnitRunner"
+adb logcat -d -s E2E:I
+```
+
 ```powershell
 $sdk = "$env:LOCALAPPDATA\Android\Sdk"
 & "$sdk\cmdline-tools\latest\bin\avdmanager.bat" create avd -n wgtun-api36 `

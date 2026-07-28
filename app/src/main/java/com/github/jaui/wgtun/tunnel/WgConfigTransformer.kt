@@ -24,6 +24,7 @@ import java.io.StringReader
  */
 object WgConfigTransformer {
 
+    /** Matches the server's MTU; overridable so the trade-off can be measured, not assumed. */
     const val TUNNELLED_MTU = 1280
     const val PERSISTENT_KEEPALIVE_SECONDS = 25
     const val LOOPBACK = "127.0.0.1"
@@ -37,7 +38,12 @@ object WgConfigTransformer {
      * @throws IllegalArgumentException if the config cannot be tunnelled as-is
      * @throws com.wireguard.config.BadConfigException if the text is not a valid config
      */
-    fun tunnelled(original: String, localPort: Int, ownPackage: String): Config {
+    fun tunnelled(
+        original: String,
+        localPort: Int,
+        ownPackage: String,
+        mtu: Int = TUNNELLED_MTU,
+    ): Config {
         val parsed = Config.parse(BufferedReader(StringReader(original)))
 
         require(parsed.peers.isNotEmpty()) { "The config has no [Peer] section." }
@@ -47,12 +53,12 @@ object WgConfigTransformer {
         }
 
         return Config.Builder()
-            .setInterface(rewriteInterface(parsed.`interface`, ownPackage))
+            .setInterface(rewriteInterface(parsed.`interface`, ownPackage, mtu))
             .addPeer(rewritePeer(parsed.peers.single(), localPort))
             .build()
     }
 
-    private fun rewriteInterface(original: Interface, ownPackage: String): Interface {
+    private fun rewriteInterface(original: Interface, ownPackage: String, mtu: Int): Interface {
         val builder = Interface.Builder()
             .setKeyPair(original.keyPair)
             .addAddresses(original.addresses)
@@ -60,7 +66,7 @@ object WgConfigTransformer {
             .addDnsSearchDomains(original.dnsSearchDomains)
             // ListenPort is deliberately not carried over: an exported config may pin one, and
             // it would fight the wstunnel listener for the same port.
-            .setMtu(TUNNELLED_MTU)
+            .setMtu(mtu)
 
         // IncludedApplications and ExcludedApplications are mutually exclusive in WireGuard.
         // With an include list our own package simply must not be on it; with an exclude list

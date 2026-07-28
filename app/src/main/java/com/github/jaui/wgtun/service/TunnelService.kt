@@ -184,6 +184,7 @@ class TunnelService : Service() {
                 original = config.wgConfig,
                 localPort = config.localPort,
                 ownPackage = packageName,
+                mtu = config.mtu,
             )
         } catch (e: BadConfigException) {
             fail("The WireGuard config could not be parsed: ${e.message}")

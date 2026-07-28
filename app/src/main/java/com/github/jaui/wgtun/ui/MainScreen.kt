@@ -298,13 +298,34 @@ internal fun WireGuardCard(form: FormState, enabled: Boolean, onChange: (FormSta
     val problem = remember(form.wgConfig) {
         if (form.wgConfig.isBlank()) null
         else runCatching {
-            WgConfigTransformer.tunnelled(form.wgConfig, form.localPort.toIntOrNull() ?: 51820, "x.y.z")
+            WgConfigTransformer.tunnelled(
+                form.wgConfig,
+                form.localPort.toIntOrNull() ?: 51820,
+                "x.y.z",
+                form.mtu.toIntOrNull() ?: WgConfigTransformer.TUNNELLED_MTU,
+            )
         }.exceptionOrNull()?.message
     }
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("WireGuard", style = MaterialTheme.typography.titleMedium)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    "WireGuard",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                NumberField(
+                    value = form.mtu,
+                    onValueChange = { onChange(form.copy(mtu = it)) },
+                    label = "MTU",
+                    enabled = enabled,
+                    modifier = Modifier.width(120.dp).testTag(TAG_MTU),
+                )
+            }
             Text(
                 "Paste an exported .conf to run WireGuard from this app. Endpoint, MTU, " +
                     "keepalive and the excluded package are rewritten automatically — paste " +
@@ -462,6 +483,7 @@ internal const val TAG_LOCAL_PORT = "field:localPort"
 internal const val TAG_REMOTE_PORT = "field:remotePort"
 internal const val TAG_REMOTE_HOST = "field:remoteHost"
 internal const val TAG_WG_CONFIG = "field:wgConfig"
+internal const val TAG_MTU = "field:mtu"
 
 /** String-backed mirror of [WstunnelConfig] so half-typed numbers do not blow up. */
 internal data class FormState(
@@ -473,6 +495,7 @@ internal data class FormState(
     val udpTimeoutSec: String,
     val rustLog: String,
     val wgConfig: String = "",
+    val mtu: String = WgConfigTransformer.TUNNELLED_MTU.toString(),
 ) {
     fun toConfig() = WstunnelConfig(
         serverUrl = serverUrl,
@@ -483,6 +506,7 @@ internal data class FormState(
         udpTimeoutSec = udpTimeoutSec.toIntOrNull() ?: 0,
         rustLog = rustLog,
         wgConfig = wgConfig,
+        mtu = mtu.toIntOrNull() ?: WgConfigTransformer.TUNNELLED_MTU,
     )
 
     companion object {
@@ -495,6 +519,7 @@ internal data class FormState(
             udpTimeoutSec = config.udpTimeoutSec.toString(),
             rustLog = config.rustLog,
             wgConfig = config.wgConfig,
+            mtu = config.mtu.toString(),
         )
     }
 }

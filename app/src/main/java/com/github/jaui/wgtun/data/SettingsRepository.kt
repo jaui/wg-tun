@@ -31,6 +31,7 @@ class SettingsRepository(private val context: Context) {
         val udpTimeoutSec = intPreferencesKey("udp_timeout_sec")
         val rustLog = stringPreferencesKey("rust_log")
         val wgConfig = stringPreferencesKey("wg_config")
+        val mtu = intPreferencesKey("mtu")
     }
 
     val config: Flow<WstunnelConfig> = context.dataStore.data.map { prefs ->
@@ -44,6 +45,7 @@ class SettingsRepository(private val context: Context) {
             udpTimeoutSec = prefs[Keys.udpTimeoutSec] ?: defaults.udpTimeoutSec,
             rustLog = prefs[Keys.rustLog] ?: defaults.rustLog,
             wgConfig = prefs[Keys.wgConfig] ?: defaults.wgConfig,
+            mtu = prefs[Keys.mtu] ?: defaults.mtu,
         )
     }
 
@@ -59,6 +61,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.udpTimeoutSec] = config.udpTimeoutSec
             prefs[Keys.rustLog] = config.rustLog
             prefs[Keys.wgConfig] = config.wgConfig
+            prefs[Keys.mtu] = config.mtu
         }
     }
 }

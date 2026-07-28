@@ -27,6 +27,12 @@ data class WstunnelConfig(
      * derived artefact — see [WgConfigTransformer].
      */
     val wgConfig: String = "",
+    /**
+     * MTU written into the generated WireGuard config. 1280 matches the server side and leaves
+     * room for the wstunnel encapsulation; raising it risks UDP fragmentation, which shows up as
+     * a collapse in throughput rather than an outright failure.
+     */
+    val mtu: Int = WgConfigTransformer.TUNNELLED_MTU,
 ) {
     /** Whether this app should bring up its own WireGuard tunnel, or act as transport only. */
     val managesWireGuard: Boolean get() = wgConfig.isNotBlank()
@@ -75,6 +81,8 @@ data class WstunnelConfig(
             "Remote port must be between 1 and 65535."
         udpTimeoutSec < 0 ->
             "UDP timeout must be 0 or greater."
+        mtu !in 576..1500 ->
+            "MTU must be between 576 and 1500."
         else -> null
     }
 

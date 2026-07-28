@@ -45,8 +45,14 @@ class WgConfigTransformerTest {
     }
 
     @Test
-    fun `mtu is pinned to avoid fragmentation`() {
+    fun `mtu defaults to the value the server uses`() {
         assertEquals(1280, transform().`interface`.mtu.get())
+    }
+
+    @Test
+    fun `mtu can be overridden to measure the throughput trade-off`() {
+        val result = WgConfigTransformer.tunnelled(EXPORTED, LOCAL_PORT, OWN_PACKAGE, mtu = 1420)
+        assertEquals(1420, result.`interface`.mtu.get())
     }
 
     @Test
