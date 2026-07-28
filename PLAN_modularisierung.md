@@ -16,18 +16,28 @@ JaCoCo läuft über `./gradlew :app:jacocoTestReport`. Zwei Fallstricke, beide s
 - **AGP 9 kompiliert Kotlin selbst** und schreibt nach `intermediates/built_in_kotlinc/…`, nicht
   in das `tmp/kotlin-classes`, das jedes Rezept im Netz nennt. Mit dem alten Pfad entsteht ein
   leerer Report und der Build meldet Erfolg.
-- **JaCoCo sieht Robolectric-Tests nicht.** Robolectric lädt Klassen über einen eigenen
-  `SandboxClassLoader`, an dem der Agent vorbeigreift. Alles, was nur über Robolectric getestet
-  wird, steht auf 0 %, obwohl 22 Tests es durchlaufen.
+- **JaCoCo sah Robolectric-Tests nicht.** Robolectric lädt Klassen über einen eigenen
+  `SandboxClassLoader`; die entstehen ohne Source-Location, und die überspringt der Agent per
+  Default. Alles, was nur über Robolectric getestet wurde, stand auf 0 %, obwohl die Tests
+  durchliefen.
 
-Die Gesamtzahl (13 % Instruktionen) ist deshalb eine **Untergrenze und keine Aussage**. Belastbar
-ist sie nur für reine JVM-Logik:
+  **Behoben** über `testOptions.unitTests.all { jacoco { isIncludeNoLocationClasses = true } }`
+  plus `excludes = ["jdk.internal.*"]` (ohne den Ausschluss stirbt die JVM beim
+  Instrumentieren). Das war eine Konfigurationszeile, kein Strukturproblem — und hat die
+  Gesamtzahl von **13 % auf 58 %** gehoben, ohne einen einzigen neuen Test:
 
-| Klasse | Instruktionen | Abdeckung |
-|---|---|---|
-| `LegacySettings` | 198 | **100 %** |
-| `ConfigImporter` | 439 | **95 %** |
-| `Profile` | 618 | **94 %** |
+| Klasse | Instr. | vorher | nachher |
+|---|---|---|---|
+| `ProfileRepository` | 452 | 0 % | **96 %** |
+| `ImportDialogKt` | 682 | 0 % | **98 %** |
+| `CardsKt` | 3.165 | 0 % | **79 %** |
+| `AnsiTextKt` | 308 | 0 % | **86 %** |
+| `FormState` | 434 | 0 % | **67 %** |
+| `MainScreenKt` | 1.958 | 0 % | 18 % |
+
+Weiterhin bei 0 % und zu Recht: `WstunnelProcess`, `TunnelService`, `TunnelTileService`,
+`MainActivity`, `ProfileBar` — die ersten vier sind Android-Klebstoff, `ProfileBar` ist die
+verbleibende echte Lücke.
 
 ## 2. Abdeckung nach Baustein
 
@@ -186,6 +196,23 @@ Android-Abhängigkeit. Dann liefe sie ohne Robolectric — und die Abdeckung wä
 statt strukturell unsichtbar. Das ist die einzige Modultrennung mit einem Argument, das über
 Ordnungsliebe hinausgeht.
 
+> **Nachtrag — das Argument trägt nicht.** Zwei Gründe, beide nachgemessen:
+>
+> 1. **Die vier Klassen sind längst gemessen.** Sie laufen schon heute als reine JUnit-Tests
+>    ohne Robolectric: `Profile` 99 %, `ConfigImporter` 95 %, `WgConfigTransformer` 88 %,
+>    `TunnelOrchestrator` 87 %. Unsichtbar waren die Compose-Klassen und `ProfileRepository` —
+>    und die können in kein JVM-Modul, weil sie Context, Room und DataStore brauchen. Das
+>    eigentliche Problem war die JaCoCo-Konfiguration (siehe Abschnitt 1), nicht der Schnitt.
+> 2. **Technisch versperrt.** `com.wireguard.android:tunnel` wird als **AAR** ausgeliefert, und
+>    ein `java-library`-Modul kann kein AAR konsumieren. `WgConfigTransformer` hängt an
+>    `com.wireguard.config.*`, `ConfigImporter` zusätzlich an `backend.Tunnel`, `WgTunnel`
+>    implementiert es sogar — und `Profile` sowie `TunnelOrchestrator` hängen transitiv daran.
+>    Ein `:core` wäre also eine `com.android.library`, deren Unit-Tests genau dort liefen, wo
+>    sie heute schon liegen.
+>
+> Bleibt als Nutzen die Abhängigkeitsrichtung — Ordnungsliebe, und damit laut demselben
+> Abschnitt kein hinreichender Grund. **Nicht umgesetzt.**
+
 **Compose-UI-Tests durch Screenshot-Tests ersetzen.** Die bestehenden decken Verhalten ab, nicht
 Aussehen; Screenshot-Tests würden vor allem Wartungsaufwand erzeugen.
 
@@ -196,7 +223,7 @@ Aussehen; Screenshot-Tests würden vor allem Wartungsaufwand erzeugen.
 | Problem | Ursache | Lösung |
 |---|---|---|
 | Abdeckungsreport ist leer, Build grün | AGP 9 schreibt nach `built_in_kotlinc` | Klassenpfad dort hinzeigen |
-| Robolectric-getestete Klassen zeigen 0 % | eigener `SandboxClassLoader` umgeht den Agenten | Logik nach JVM ziehen (Schritt 1), nicht die Zahl schönen |
+| Robolectric-getestete Klassen zeigen 0 % | Robolectrics Klassen haben keine Source-Location, die überspringt JaCoCo per Default | `isIncludeNoLocationClasses = true` plus `excludes = ["jdk.internal.*"]`; ohne den Ausschluss stirbt die JVM beim Instrumentieren |
 | Backoff-Tests dauern Minuten | echte `delay`-Aufrufe | virtuelle Zeit aus `kotlinx-coroutines-test` |
 | `advanceUntilIdle()` führt gar nichts aus | die getestete Arbeit lief im `backgroundScope`, den `advanceUntilIdle` bewusst nicht mittreibt — sonst würde eine endlose Hintergrundschleife den Test aufhängen, und die Wiederanlaufschleife ist genau so eine | eigener `CoroutineScope` auf `StandardTestDispatcher(testScheduler)`; nur der Scheduler wird geteilt |
 | Backoff-Test driftet nach vorn | `advanceTimeBy(n)` führt die auf `n` fällige Aufgabe noch nicht aus, die nötige Extra-Millisekunde summiert sich über die Runden | Fälligkeiten absolut rechnen, `advanceTimeBy(due - currentTime)` |

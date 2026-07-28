@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -18,14 +20,19 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -41,9 +48,12 @@ import com.github.jaui.wgtun.tunnel.WgConfigTransformer
 /**
  * The building blocks of the main screen.
  *
- * All of them are stateless: they render a [FormState] and report edits through `onChange`.
- * The state lives in `MainScreen`, so a field cannot quietly disagree with what will be saved,
- * and every card can be rendered in a test with arbitrary input.
+ * They hold no form state: they render a [FormState] and report edits through `onChange`. The
+ * state lives in `MainScreen`, so a field cannot quietly disagree with what will be saved, and
+ * every card can be rendered in a test with arbitrary input.
+ *
+ * The one exception is [WireGuardCard]'s reveal toggle, which is view state rather than form
+ * state — "show me the private key" must not be saved into a profile.
  */
 
 /**
@@ -293,6 +303,20 @@ internal fun WireGuardCard(
     onImport: () -> Unit = {},
     importError: String? = null,
 ) {
+    /**
+     * Which config text the user asked to see, rather than a plain "is it open" flag.
+     *
+     * An import or a profile switch replaces [FormState.wgConfig] from outside this card, and
+     * comparing against the revealed text collapses it again on its own — a boolean would have
+     * to be reset at every one of the six places that assign a new form, and the one that got
+     * forgotten would put a private key on screen.
+     *
+     * Deliberately not `rememberSaveable`: that would write the key into the saved-instance
+     * Bundle, and a rotation is a fine moment to hide it again.
+     */
+    var revealedConfig by remember { mutableStateOf<String?>(null) }
+    val revealed = revealedConfig == form.wgConfig
+
     val problem = remember(form.wgConfig, form.mtu, form.localPort) {
         if (form.wgConfig.isBlank()) null
         else runCatching {
@@ -368,28 +392,75 @@ internal fun WireGuardCard(
                 )
             }
 
-            OutlinedTextField(
-                value = form.wgConfig,
-                onValueChange = { onChange(form.copy(wgConfig = it)) },
-                label = { Text("WireGuard config (optional)") },
-                placeholder = { Text("[Interface]\nPrivateKey = ...\nAddress = ...") },
-                enabled = enabled,
-                isError = problem != null,
-                supportingText = {
-                    when {
-                        problem != null -> Text(problem)
-                        form.wgConfig.isBlank() -> Text("Empty: act as transport only.")
-                        else -> Text("Looks valid.")
-                    }
-                },
-                textStyle = LocalTextStyle.current.copy(
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp,
-                ),
-                minLines = 4,
-                maxLines = 12,
-                modifier = Modifier.fillMaxWidth().testTag(TAG_WG_CONFIG),
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = when {
+                        revealed -> "WireGuard config (optional)"
+                        problem != null -> problem
+                        form.wgConfig.isBlank() -> "No config: acting as transport only."
+                        else -> "Config stored (${form.wgConfig.trim().lines().size} lines). " +
+                            "The private key stays hidden until you ask for it."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (!revealed && problem != null) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        LocalContentColor.current
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = { revealedConfig = if (revealed) null else form.wgConfig },
+                    enabled = enabled,
+                    modifier = Modifier.testTag(TAG_WG_CONFIG_REVEAL),
+                ) {
+                    Icon(
+                        if (revealed) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                        contentDescription = null,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        when {
+                            revealed -> "Hide"
+                            form.wgConfig.isBlank() -> "Edit"
+                            else -> "Show"
+                        }
+                    )
+                }
+            }
+
+            if (revealed) {
+                OutlinedTextField(
+                    value = form.wgConfig,
+                    onValueChange = {
+                        // Keep the reveal pinned to what is being typed, or the field would
+                        // collapse under the user on the first keystroke.
+                        revealedConfig = it
+                        onChange(form.copy(wgConfig = it))
+                    },
+                    label = { Text("WireGuard config (optional)") },
+                    placeholder = { Text("[Interface]\nPrivateKey = ...\nAddress = ...") },
+                    enabled = enabled,
+                    isError = problem != null,
+                    supportingText = {
+                        when {
+                            problem != null -> Text(problem)
+                            form.wgConfig.isBlank() -> Text("Empty: act as transport only.")
+                            else -> Text("Looks valid.")
+                        }
+                    },
+                    textStyle = LocalTextStyle.current.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                    ),
+                    minLines = 4,
+                    maxLines = 12,
+                    modifier = Modifier.fillMaxWidth().testTag(TAG_WG_CONFIG),
+                )
+            }
         }
     }
 }

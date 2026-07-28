@@ -121,6 +121,17 @@ android {
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
+
+            // Robolectric loads classes through its own SandboxClassLoader, which produces
+            // classes without a source location. JaCoCo skips those by default, so everything
+            // tested only under Robolectric reported 0 % while its tests were passing.
+            // Excluding jdk.internal.* is required with it: instrumenting those crashes the JVM.
+            all {
+                it.extensions.configure(JacocoTaskExtension::class) {
+                    isIncludeNoLocationClasses = true
+                    excludes = listOf("jdk.internal.*")
+                }
+            }
         }
     }
 
