@@ -138,5 +138,24 @@ class RealServerE2ETest {
             handshakeAt > 0L,
         )
         assertTrue("handshake reported but nothing was received", rx > 0L)
+
+        // 4. optionally hold the tunnel open so a throughput run can be driven from outside.
+        //
+        // The measurement cannot happen inside this process: the app excludes its own package
+        // from the VPN to break the routing loop, so any socket it opens bypasses the tunnel it
+        // just built. Measuring has to come from another UID -- adb shell, for instance.
+        val holdSeconds = args.getString("holdSeconds")?.toIntOrNull() ?: 0
+        if (holdSeconds > 0) {
+            Log.i(TAG, "holding the tunnel up for ${holdSeconds}s (mtu=$mtu) - measure now")
+            repeat(holdSeconds) {
+                Thread.sleep(1000)
+                if (it % 10 == 0) {
+                    val s = goBackend.getStatistics(wgTunnel).peer(peerKey)
+                    Log.i(TAG, "hold t=${it}s rx=${s?.rxBytes} tx=${s?.txBytes}")
+                }
+            }
+            val end = goBackend.getStatistics(wgTunnel).peer(peerKey)
+            Log.i(TAG, "hold finished rx=${end?.rxBytes} tx=${end?.txBytes}")
+        }
     }
 }
