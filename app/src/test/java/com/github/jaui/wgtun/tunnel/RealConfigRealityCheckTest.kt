@@ -1,0 +1,71 @@
+package com.github.jaui.wgtun.tunnel
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import java.io.File
+
+/**
+ * Checks the transformer against the operator's own exported configs in `config/`.
+ *
+ * That directory is gitignored because it holds real keys, so this test skips itself whenever
+ * the files are absent — on CI, on a fresh clone, for anyone else. It exists because synthetic
+ * fixtures only prove the transformer is self-consistent, not that it matches the config that
+ * actually works in production.
+ *
+ * Nothing from these files is ever asserted by value or printed; only structure is compared.
+ */
+class RealConfigRealityCheckTest {
+
+    private companion object {
+        const val OWN_PACKAGE = "com.github.jaui.wgtun"
+        const val LOCAL_PORT = 51820
+    }
+
+    // Unit tests run with the module directory as working directory.
+    private val direct = File("../config/wg.conf")
+    private val tunnelledByHand = File("../config/wg-tunnel.conf")
+
+    @Test
+    fun theDirectConfigParsesAndCanBeTunnelled() {
+        assumeTrue("config/wg.conf not present - skipping", direct.exists())
+
+        val result = WgConfigTransformer.tunnelled(direct.readText(), LOCAL_PORT, OWN_PACKAGE)
+
+        assertEquals("127.0.0.1", result.peers.single().endpoint.get().host)
+        assertEquals(LOCAL_PORT, result.peers.single().endpoint.get().port)
+        assertTrue(result.`interface`.excludedApplications.contains(OWN_PACKAGE))
+    }
+
+    /**
+     * The generated config must line up with the hand-written one that is known to work, on
+     * everything that matters for the handshake. MTU is expected to differ: the hand-written
+     * file leaves it at the default, this app pins 1280 against fragmentation.
+     */
+    @Test
+    fun theGeneratedConfigMatchesTheHandWrittenTunnelledOne() {
+        assumeTrue("config/*.conf not present - skipping", direct.exists() && tunnelledByHand.exists())
+
+        val generated = WgConfigTransformer.tunnelled(direct.readText(), LOCAL_PORT, OWN_PACKAGE)
+        val reference = com.wireguard.config.Config.parse(tunnelledByHand.bufferedReader())
+
+        assertEquals(
+            reference.`interface`.keyPair.publicKey,
+            generated.`interface`.keyPair.publicKey,
+        )
+        assertEquals(reference.`interface`.addresses, generated.`interface`.addresses)
+        assertEquals(reference.`interface`.dnsServers, generated.`interface`.dnsServers)
+
+        val referencePeer = reference.peers.single()
+        val generatedPeer = generated.peers.single()
+        assertEquals(referencePeer.publicKey, generatedPeer.publicKey)
+        assertEquals(referencePeer.preSharedKey, generatedPeer.preSharedKey)
+        assertEquals(referencePeer.allowedIps, generatedPeer.allowedIps)
+        assertEquals(
+            referencePeer.endpoint.get().host to referencePeer.endpoint.get().port,
+            generatedPeer.endpoint.get().host to generatedPeer.endpoint.get().port,
+        )
+        assertEquals(referencePeer.persistentKeepalive, generatedPeer.persistentKeepalive)
+    }
+}

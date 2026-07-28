@@ -1,17 +1,28 @@
 package com.github.jaui.wgtun.tunnel
 
 /**
- * Phase 1 covers IDLE -> STARTING -> RUNNING and the failure edge. Phase 2 inserts the
- * WireGuard step after RUNNING; phase 4 adds the DEGRADED state with backoff restarts.
+ * Follows the state machine from the plan: `IDLE -> WS_CONNECTING -> WS_UP -> WG_UP`.
+ *
+ * [WS_UP] is a legitimate resting state, not just a step on the way to [WG_UP]: without a
+ * WireGuard config the app is a pure transport and the official WireGuard app drives the
+ * tunnel, which is exactly what phase 1 delivered. Phase 4 adds DEGRADED with backoff restarts.
  */
 enum class TunnelState {
     IDLE,
+
+    /** wstunnel is starting; its local UDP listener has not reported in yet. */
     STARTING,
-    RUNNING,
+
+    /** Transport is up. No WireGuard tunnel of our own — point the official app at it. */
+    WS_UP,
+
+    /** Transport is up and carrying our own WireGuard tunnel. */
+    WG_UP,
+
     STOPPING,
     FAILED,
     ;
 
     val isBusy: Boolean get() = this == STARTING || this == STOPPING
-    val isActive: Boolean get() = this == STARTING || this == RUNNING
+    val isActive: Boolean get() = this == STARTING || this == WS_UP || this == WG_UP
 }

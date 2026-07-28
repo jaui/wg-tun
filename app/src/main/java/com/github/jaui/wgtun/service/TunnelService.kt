@@ -16,7 +16,14 @@ import com.github.jaui.wgtun.R
 import com.github.jaui.wgtun.data.SettingsRepository
 import com.github.jaui.wgtun.tunnel.LogBuffer
 import com.github.jaui.wgtun.tunnel.TunnelState
+import com.github.jaui.wgtun.tunnel.WgConfigTransformer
+import com.github.jaui.wgtun.tunnel.WgTunnel
+import com.github.jaui.wgtun.tunnel.WstunnelConfig
 import com.github.jaui.wgtun.tunnel.WstunnelProcess
+import com.wireguard.android.backend.BackendException
+import com.wireguard.android.backend.GoBackend
+import com.wireguard.android.backend.Tunnel
+import com.wireguard.config.BadConfigException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -72,6 +79,11 @@ class TunnelService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var wstunnel: WstunnelProcess
     private lateinit var settings: SettingsRepository
+
+    /** Constructed lazily — instantiating it loads the wireguard-go native library. */
+    private val backend: GoBackend by lazy { GoBackend(this) }
+    private val wgTunnel = WgTunnel()
+    private var wireGuardUp = false
 
     override fun onCreate() {
         super.onCreate()
@@ -130,14 +142,89 @@ class TunnelService : Service() {
             }
 
             when {
-                ready == true -> setState(TunnelState.RUNNING, notify = true)
-                wstunnel.isRunning -> fail(
-                    "wstunnel is running but did not report a UDP listener within " +
-                        "${READY_TIMEOUT_MS / 1000} s. Check the log."
-                )
-                else -> fail("wstunnel exited during startup. Check the log.")
+                ready == true -> Unit
+                wstunnel.isRunning -> {
+                    fail(
+                        "wstunnel is running but did not report a UDP listener within " +
+                            "${READY_TIMEOUT_MS / 1000} s. Check the log."
+                    )
+                    return@launch
+                }
+                else -> {
+                    fail("wstunnel exited during startup. Check the log.")
+                    return@launch
+                }
             }
+
+            setState(TunnelState.WS_UP, notify = true)
+
+            // Transport-only: no WireGuard config, so the official WireGuard app drives the
+            // tunnel against our local listener. This is the phase 1 arrangement and stays a
+            // supported way to run.
+            if (!config.managesWireGuard) {
+                LogBuffer.appendInternal(
+                    "no WireGuard config set - running as transport only, " +
+                        "point the official app at 127.0.0.1:${config.localPort}"
+                )
+                return@launch
+            }
+
+            bringWireGuardUp(config)
         }
+    }
+
+    /**
+     * Only ever called once wstunnel has reported its listener. Bringing WireGuard up first
+     * means the handshake fires into a socket that does not exist yet, and the tunnel then sits
+     * there without ever completing.
+     */
+    private suspend fun bringWireGuardUp(config: WstunnelConfig) {
+        val tunnelled = try {
+            WgConfigTransformer.tunnelled(
+                original = config.wgConfig,
+                localPort = config.localPort,
+                ownPackage = packageName,
+            )
+        } catch (e: BadConfigException) {
+            fail("The WireGuard config could not be parsed: ${e.message}")
+            return
+        } catch (e: IllegalArgumentException) {
+            fail(e.message ?: "The WireGuard config cannot be tunnelled.")
+            return
+        }
+
+        LogBuffer.appendInternal(
+            "bringing WireGuard up: endpoint -> ${WgConfigTransformer.LOOPBACK}:${config.localPort}, " +
+                "MTU ${WgConfigTransformer.TUNNELLED_MTU}, excluding $packageName"
+        )
+
+        try {
+            backend.setState(wgTunnel, Tunnel.State.UP, tunnelled)
+            wireGuardUp = true
+            setState(TunnelState.WG_UP, notify = true)
+        } catch (e: BackendException) {
+            fail(describe(e))
+        } catch (e: Exception) {
+            fail("WireGuard failed to start: ${e.message}")
+        }
+    }
+
+    private fun describe(e: BackendException): String = when (e.reason) {
+        BackendException.Reason.VPN_NOT_AUTHORIZED ->
+            "VPN permission was not granted. Open the app and confirm the system dialog."
+        BackendException.Reason.UNABLE_TO_START_VPN ->
+            "Android did not start the VPN service in time."
+        BackendException.Reason.TUN_CREATION_ERROR ->
+            "The TUN interface could not be created. Another VPN may be active."
+        else -> "WireGuard failed to start (${e.reason})."
+    }
+
+    /** Reverse of the startup order: WireGuard first, then the transport underneath it. */
+    private fun takeWireGuardDown() {
+        if (!wireGuardUp) return
+        runCatching { backend.setState(wgTunnel, Tunnel.State.DOWN, null) }
+            .onFailure { Log.w(TAG, "could not bring WireGuard down", it) }
+        wireGuardUp = false
     }
 
     private fun onProcessExit(exitCode: Int, requested: Boolean) {
@@ -157,6 +244,7 @@ class TunnelService : Service() {
         }
         setState(TunnelState.STOPPING, notify = true)
         scope.launch {
+            takeWireGuardDown()
             wstunnel.stop()
             setState(TunnelState.IDLE)
             stopForegroundAndSelf()
@@ -169,6 +257,7 @@ class TunnelService : Service() {
         _lastError.value = message
         setState(TunnelState.FAILED, notify = true)
         scope.launch {
+            takeWireGuardDown()
             wstunnel.stop()
             // Detach rather than remove: the notification carries the reason for the failure,
             // and tearing it down with the service would leave the user with a tunnel that
@@ -191,6 +280,7 @@ class TunnelService : Service() {
     }
 
     override fun onDestroy() {
+        takeWireGuardDown()
         // The child process does not die with us -- Android does not reap it.
         wstunnel.stop()
         scope.cancel()
@@ -200,6 +290,7 @@ class TunnelService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Swiping the app away must not leave the tunnel running invisibly.
+        takeWireGuardDown()
         wstunnel.stop()
         _state.value = TunnelState.IDLE
         stopSelf()
@@ -236,7 +327,8 @@ class TunnelService : Service() {
         val text = when (state) {
             TunnelState.IDLE -> "Not connected"
             TunnelState.STARTING -> "Connecting to the wstunnel server..."
-            TunnelState.RUNNING -> "Transport up - local UDP listener ready"
+            TunnelState.WS_UP -> "Transport up - waiting for the WireGuard app"
+            TunnelState.WG_UP -> "Connected - WireGuard running through wstunnel"
             TunnelState.STOPPING -> "Shutting down..."
             TunnelState.FAILED -> _lastError.value ?: "Failed"
         }

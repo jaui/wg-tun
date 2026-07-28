@@ -19,13 +19,31 @@ data class WstunnelConfig(
     val remotePort: Int,
     val udpTimeoutSec: Int,
     val rustLog: String,
+    /**
+     * The exported WireGuard `.conf`, verbatim. Blank means transport-only: wstunnel runs and
+     * the official WireGuard app drives the tunnel against the local listener.
+     *
+     * Stored as the original text rather than a parsed model, so the tunnelled variant stays a
+     * derived artefact — see [WgConfigTransformer].
+     */
+    val wgConfig: String = "",
 ) {
-    fun toArguments(): List<String> = listOf(
-        "client",
-        PATH_PREFIX_FLAG, pathPrefix,
-        "-L", "udp://$localPort:$remoteHost:$remotePort?timeout_sec=$udpTimeoutSec",
-        serverUrl,
-    )
+    /** Whether this app should bring up its own WireGuard tunnel, or act as transport only. */
+    val managesWireGuard: Boolean get() = wgConfig.isNotBlank()
+
+    fun toArguments(): List<String> = buildList {
+        add("client")
+        // Optional on both sides: wstunnel only enforces a path prefix if the server was
+        // started with one. Passing an empty value would send a literal empty prefix and the
+        // upgrade would be rejected, so the flag is left out entirely instead.
+        if (pathPrefix.isNotBlank()) {
+            add(PATH_PREFIX_FLAG)
+            add(pathPrefix)
+        }
+        add("-L")
+        add("udp://$localPort:$remoteHost:$remotePort?timeout_sec=$udpTimeoutSec")
+        add(serverUrl)
+    }
 
     /**
      * The command line as it goes into the log. The path prefix is the shared secret that
@@ -49,8 +67,6 @@ data class WstunnelConfig(
             "Server URL is empty."
         !serverUrl.startsWith("wss://") && !serverUrl.startsWith("ws://") ->
             "Server URL must start with wss:// or ws://."
-        pathPrefix.isBlank() ->
-            "Path prefix is empty."
         localPort !in 1..65535 ->
             "Local port must be between 1 and 65535."
         remoteHost.isBlank() ->

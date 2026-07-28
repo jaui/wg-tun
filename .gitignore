@@ -22,6 +22,12 @@ local.properties
 # Downloads of tools/fetch-wstunnel.ps1 (the extracted .so itself IS tracked)
 tools/download/
 
+# Real WireGuard configs and anything else carrying keys or the wstunnel path prefix.
+# These must never end up in the repository, not even locally.
+config/
+*.conf
+!**/src/**/*.conf
+
 # OS
 Thumbs.db
 .DS_Store

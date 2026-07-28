@@ -42,9 +42,18 @@ class MainScreenUiTest {
     )
 
     @Test
-    fun statusCardShowsTheCurrentState() {
-        compose.setContent { WgTunTheme { StatusCard(state = TunnelState.RUNNING, error = null) } }
-        compose.onNodeWithText("Running").assertIsDisplayed()
+    fun transportOnlyStateIsLabelledAsSuch() {
+        compose.setContent { WgTunTheme { StatusCard(state = TunnelState.WS_UP, error = null) } }
+        compose.onNodeWithText("Transport up").assertIsDisplayed()
+        // The distinction matters: at WS_UP the official WireGuard app still has to be told
+        // to connect, at WG_UP nothing further is needed.
+        compose.onNodeWithText("Transport only", substring = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun fullyConnectedStateIsLabelledAsSuch() {
+        compose.setContent { WgTunTheme { StatusCard(state = TunnelState.WG_UP, error = null) } }
+        compose.onNodeWithText("Connected").assertIsDisplayed()
     }
 
     @Test

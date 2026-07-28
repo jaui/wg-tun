@@ -4,6 +4,9 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+/** Generated, not committed — see [emulatorWstunnelBinary]. */
+val EMULATOR_JNILIBS_DIR = "build/generated/emulatorJniLibs"
+
 android {
     namespace = "com.github.jaui.wgtun"
     compileSdk = libs.versions.compileSdk.get().toInt()
@@ -27,6 +30,21 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
+
+            // Debug builds also carry x86_64 so the app runs on a standard emulator.
+            //
+            // The reason is wireguard-go: under the emulator's ARM translation libwg-go.so dies
+            // with SIGILL in berberis::UndefinedInsnThunk -- an instruction the translator does
+            // not implement. Shipping the x86_64 build of the WireGuard libraries sidesteps the
+            // translator for them entirely.
+            //
+            // wstunnel has no x86_64 upstream build, but it does not need one: exec'ing the
+            // arm64 binary still goes through binfmt_misc, which does not care about the
+            // calling process's architecture. The arm64 binary is therefore copied into the
+            // x86_64 folder by the emulatorWstunnelBinary task below.
+            ndk {
+                abiFilters += "x86_64"
+            }
         }
         release {
             isMinifyEnabled = false
@@ -59,6 +77,7 @@ android {
     sourceSets {
         getByName("test").kotlin.srcDir("src/sharedTest/java")
         getByName("androidTest").kotlin.srcDir("src/sharedTest/java")
+        getByName("debug").jniLibs.srcDir(EMULATOR_JNILIBS_DIR)
     }
 
     testOptions {
@@ -74,6 +93,22 @@ android {
         warningsAsErrors = false
         abortOnError = true
     }
+}
+
+/**
+ * Copies the arm64 wstunnel binary into a generated x86_64 jniLibs folder for debug builds.
+ *
+ * Generated rather than committed: it is byte-for-byte the file already in the repository, and
+ * a second 10 MB copy under version control buys nothing.
+ */
+val emulatorWstunnelBinary = tasks.register<Copy>("emulatorWstunnelBinary") {
+    description = "Stages the arm64 wstunnel binary for x86_64 debug builds (emulator support)."
+    from(layout.projectDirectory.file("src/main/jniLibs/arm64-v8a/libwstunnel.so"))
+    into(layout.projectDirectory.dir("$EMULATOR_JNILIBS_DIR/x86_64"))
+}
+
+tasks.matching { it.name == "mergeDebugJniLibFolders" }.configureEach {
+    dependsOn(emulatorWstunnelBinary)
 }
 
 dependencies {

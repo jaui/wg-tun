@@ -8,25 +8,43 @@ phased roadmap.
 
 ## Status
 
-**Phase 1 complete — process wrapper.** The app starts and stops wstunnel as a child process
-and shows its output. WireGuard itself still runs in the official app, pointed at the local
-listener. Termux is no longer needed.
+**Phase 2 complete — WireGuard runs inside the app.** Paste an exported `.conf` and the whole
+connection is driven from here: wstunnel comes up first, and only once it reports its local UDP
+listener does WireGuard start on top of it.
 
-Phases 2–4 (embedded WireGuard via `GoBackend`, ZIP config import, profiles) are not implemented yet.
+Leaving the config field empty keeps the phase 1 arrangement — the app is then a pure transport
+and the official WireGuard app drives the tunnel. Both are supported.
 
-## Using phase 1
+Phases 3–4 (ZIP import, multiple profiles, backoff restarts) are not implemented yet.
+
+## Using it
 
 1. Install the APK on an **arm64 device** (see the ABI note below).
-2. Enter the server URL (`wss://<host>:443`) and the HTTP upgrade path prefix, then press **Start**.
-   The state chip goes to *Running* once wstunnel reports its local UDP listener.
-3. In the official WireGuard app, edit the tunnel:
-   - `Endpoint = 127.0.0.1:51820`
-   - `MTU = 1280` — without this the extra tunnel overhead causes UDP fragmentation
-   - remove `ListenPort` if the exported config has one; it would collide with the local listener
-4. Connect the tunnel as usual.
+2. Enter the server URL, e.g. `wss://<host>:443`. The HTTP upgrade path prefix is **optional** —
+   fill it in only if the server was started with one.
+3. Either:
+   - **paste an exported WireGuard `.conf`** into the WireGuard field and press *Start*. Confirm
+     the VPN dialog. The state chip goes to *Connected*. Endpoint, MTU, keepalive and the
+     excluded package are rewritten for you — paste the original file unchanged; or
+   - **leave it empty** and press *Start* for transport-only mode. The chip goes to
+     *Transport up*; then point the official WireGuard app at `127.0.0.1:51820` with `MTU 1280`.
 
 Grant the battery-optimisation exemption when the app offers it, otherwise Android will
 eventually kill the transport in the background.
+
+### What the rewrite does
+
+| Field | Value | Why |
+|---|---|---|
+| `Endpoint` | `127.0.0.1:<local port>` | points at the local wstunnel listener |
+| `MTU` | 1280 | the extra encapsulation otherwise causes UDP fragmentation |
+| `ExcludedApplications` | this package added | breaks the routing loop |
+| `ListenPort` | dropped | would collide with the local listener |
+| `PersistentKeepalive` | 25 | holds the UDP session open through the tunnel |
+
+The pasted text is stored verbatim and the tunnelled variant is derived on each start, so the
+original stays the source of truth. Multi-peer configs are rejected for now: only one endpoint
+can be pointed at the local listener.
 
 ## Build
 
@@ -69,6 +87,21 @@ client ...
 
 `WstunnelProcess.killOrphans` therefore matches the binary against every argument, not just
 `argv[0]`.
+
+**wireguard-go does not survive the translator.** `libwg-go.so` dies with `SIGILL` inside
+`berberis::UndefinedInsnThunk` — an instruction Berberis does not implement. Debug builds
+therefore also carry `x86_64`, so the WireGuard libraries run natively on the emulator while
+wstunnel keeps being translated. Release builds stay arm64-only. The staging of the arm64
+wstunnel binary into the x86_64 folder is done by the `emulatorWstunnelBinary` Gradle task, not
+by a second copy in the repository.
+
+The WireGuard bring-up test needs VPN consent, which cannot be clicked from a test:
+
+```powershell
+adb shell appops set com.github.jaui.wgtun.debug ACTIVATE_VPN allow
+```
+
+Without it that test skips rather than fails.
 
 ```powershell
 $sdk = "$env:LOCALAPPDATA\Android\Sdk"

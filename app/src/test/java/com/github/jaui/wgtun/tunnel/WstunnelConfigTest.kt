@@ -70,7 +70,6 @@ class WstunnelConfigTest {
     fun `incomplete or malformed configs are rejected`() {
         assertNotNull(valid.copy(serverUrl = "").validationError())
         assertNotNull(valid.copy(serverUrl = "https://example.org").validationError())
-        assertNotNull(valid.copy(pathPrefix = "  ").validationError())
         assertNotNull(valid.copy(localPort = 0).validationError())
         assertNotNull(valid.copy(localPort = 70000).validationError())
         assertNotNull(valid.copy(remoteHost = "").validationError())

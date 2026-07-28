@@ -1,0 +1,40 @@
+package com.github.jaui.wgtun.tunnel
+
+import com.wireguard.android.backend.Tunnel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/**
+ * The tunnel handle GoBackend works against.
+ *
+ * WireGuard restricts names to [Tunnel.NAME_PATTERN] — at most 15 characters from
+ * `[a-zA-Z0-9_=+.-]`. The name ends up as the interface name, so it is not cosmetic.
+ */
+class WgTunnel(private val tunnelName: String = DEFAULT_NAME) : Tunnel {
+
+    companion object {
+        const val DEFAULT_NAME = "wgtun"
+
+        /** Trims and sanitises an arbitrary string into something WireGuard accepts. */
+        fun sanitiseName(raw: String): String {
+            val cleaned = raw.filter { it.isLetterOrDigit() || it in "_=+.-" }
+                .take(Tunnel.NAME_MAX_LENGTH)
+            return cleaned.ifEmpty { DEFAULT_NAME }
+        }
+    }
+
+    private val _state = MutableStateFlow(Tunnel.State.DOWN)
+    val state: StateFlow<Tunnel.State> = _state.asStateFlow()
+
+    init {
+        require(!Tunnel.isNameInvalid(tunnelName)) { "Invalid tunnel name: '$tunnelName'" }
+    }
+
+    override fun getName(): String = tunnelName
+
+    override fun onStateChange(newState: Tunnel.State) {
+        _state.value = newState
+        LogBuffer.appendInternal("WireGuard tunnel '$tunnelName' is now $newState")
+    }
+}

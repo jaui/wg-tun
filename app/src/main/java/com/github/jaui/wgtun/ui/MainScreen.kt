@@ -35,6 +35,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -66,12 +67,13 @@ import com.github.jaui.wgtun.data.SettingsRepository
 import com.github.jaui.wgtun.service.TunnelService
 import com.github.jaui.wgtun.tunnel.LogBuffer
 import com.github.jaui.wgtun.tunnel.TunnelState
+import com.github.jaui.wgtun.tunnel.WgConfigTransformer
 import com.github.jaui.wgtun.tunnel.WstunnelConfig
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MainScreen() {
+fun MainScreen(ensureVpnPermission: ((Boolean) -> Unit) -> Unit = { it(true) }) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val repository = remember { SettingsRepository(context) }
@@ -117,6 +119,12 @@ fun MainScreen() {
                 onChange = { form = it },
             )
 
+            WireGuardCard(
+                form = current,
+                enabled = !state.isActive,
+                onChange = { form = it },
+            )
+
             Row(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -124,8 +132,17 @@ fun MainScreen() {
                 Button(
                     onClick = {
                         scope.launch {
-                            repository.save(current.toConfig())
-                            TunnelService.start(context)
+                            val config = current.toConfig()
+                            repository.save(config)
+                            // The consent dialog needs an Activity, so it has to be settled
+                            // here -- the service can only fail with VPN_NOT_AUTHORIZED.
+                            if (config.managesWireGuard) {
+                                ensureVpnPermission { granted ->
+                                    if (granted) TunnelService.start(context)
+                                }
+                            } else {
+                                TunnelService.start(context)
+                            }
                         }
                     },
                     enabled = !state.isActive && !state.isBusy,
@@ -149,7 +166,8 @@ internal fun StatusCard(state: TunnelState, error: String?) {
     val (label, tint) = when (state) {
         TunnelState.IDLE -> "Idle" to MaterialTheme.colorScheme.outline
         TunnelState.STARTING -> "Starting" to MaterialTheme.colorScheme.tertiary
-        TunnelState.RUNNING -> "Running" to MaterialTheme.colorScheme.primary
+        TunnelState.WS_UP -> "Transport up" to MaterialTheme.colorScheme.primary
+        TunnelState.WG_UP -> "Connected" to MaterialTheme.colorScheme.primary
         TunnelState.STOPPING -> "Stopping" to MaterialTheme.colorScheme.tertiary
         TunnelState.FAILED -> "Failed" to MaterialTheme.colorScheme.error
     }
@@ -168,8 +186,16 @@ internal fun StatusCard(state: TunnelState, error: String?) {
                 }
             }
             Text(
-                text = "wstunnel transport for the official WireGuard app. " +
-                    "Point the tunnel's Endpoint at 127.0.0.1 and set MTU 1280.",
+                text = when (state) {
+                    TunnelState.WS_UP ->
+                        "Transport only - no WireGuard config set. Point the official " +
+                            "WireGuard app's Endpoint at 127.0.0.1 and set MTU 1280."
+                    TunnelState.WG_UP ->
+                        "WireGuard is running inside this app, through wstunnel."
+                    else ->
+                        "Paste a WireGuard config below to run the whole connection from this " +
+                            "app, or leave it empty to act as transport for the official app."
+                },
                 style = MaterialTheme.typography.bodySmall,
             )
             if (error != null) {
@@ -201,8 +227,10 @@ internal fun SettingsCard(form: FormState, enabled: Boolean, onChange: (FormStat
             OutlinedTextField(
                 value = form.pathPrefix,
                 onValueChange = { onChange(form.copy(pathPrefix = it.trim())) },
-                label = { Text("HTTP upgrade path prefix") },
-                supportingText = { Text("Shared secret; stays on this device.") },
+                label = { Text("HTTP upgrade path prefix (optional)") },
+                supportingText = {
+                    Text("Only needed if the server was started with one. Stays on this device.")
+                },
                 singleLine = true,
                 enabled = enabled,
                 visualTransformation = PasswordVisualTransformation(),
@@ -259,6 +287,52 @@ internal fun SettingsCard(form: FormState, enabled: Boolean, onChange: (FormStat
                     modifier = Modifier.weight(1f),
                 )
             }
+        }
+    }
+}
+
+@Composable
+internal fun WireGuardCard(form: FormState, enabled: Boolean, onChange: (FormState) -> Unit) {
+    // Validate as the user types: a config that only fails at Start, after the transport is
+    // already up, is a much worse place to find out.
+    val problem = remember(form.wgConfig) {
+        if (form.wgConfig.isBlank()) null
+        else runCatching {
+            WgConfigTransformer.tunnelled(form.wgConfig, form.localPort.toIntOrNull() ?: 51820, "x.y.z")
+        }.exceptionOrNull()?.message
+    }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("WireGuard", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Paste an exported .conf to run WireGuard from this app. Endpoint, MTU, " +
+                    "keepalive and the excluded package are rewritten automatically — paste " +
+                    "the original unchanged.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            OutlinedTextField(
+                value = form.wgConfig,
+                onValueChange = { onChange(form.copy(wgConfig = it)) },
+                label = { Text("WireGuard config (optional)") },
+                placeholder = { Text("[Interface]\nPrivateKey = ...\nAddress = ...") },
+                enabled = enabled,
+                isError = problem != null,
+                supportingText = {
+                    when {
+                        problem != null -> Text(problem)
+                        form.wgConfig.isBlank() -> Text("Empty: act as transport only.")
+                        else -> Text("Looks valid.")
+                    }
+                },
+                textStyle = LocalTextStyle.current.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                ),
+                minLines = 4,
+                maxLines = 12,
+                modifier = Modifier.fillMaxWidth().testTag(TAG_WG_CONFIG),
+            )
         }
     }
 }
@@ -387,6 +461,7 @@ internal const val TAG_PATH_PREFIX = "field:pathPrefix"
 internal const val TAG_LOCAL_PORT = "field:localPort"
 internal const val TAG_REMOTE_PORT = "field:remotePort"
 internal const val TAG_REMOTE_HOST = "field:remoteHost"
+internal const val TAG_WG_CONFIG = "field:wgConfig"
 
 /** String-backed mirror of [WstunnelConfig] so half-typed numbers do not blow up. */
 internal data class FormState(
@@ -397,6 +472,7 @@ internal data class FormState(
     val remotePort: String,
     val udpTimeoutSec: String,
     val rustLog: String,
+    val wgConfig: String = "",
 ) {
     fun toConfig() = WstunnelConfig(
         serverUrl = serverUrl,
@@ -406,6 +482,7 @@ internal data class FormState(
         remotePort = remotePort.toIntOrNull() ?: 0,
         udpTimeoutSec = udpTimeoutSec.toIntOrNull() ?: 0,
         rustLog = rustLog,
+        wgConfig = wgConfig,
     )
 
     companion object {
@@ -417,6 +494,7 @@ internal data class FormState(
             remotePort = config.remotePort.toString(),
             udpTimeoutSec = config.udpTimeoutSec.toString(),
             rustLog = config.rustLog,
+            wgConfig = config.wgConfig,
         )
     }
 }
