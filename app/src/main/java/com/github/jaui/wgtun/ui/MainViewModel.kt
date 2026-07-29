@@ -102,8 +102,13 @@ internal class MainViewModel(
     val activeProfileId: StateFlow<Long?> = repository.activeProfileId
         .stateIn(scope, SharingStarted.Eagerly, null)
 
-    /** For composition, which is already subscribed to [profiles]. */
-    fun profile(id: Long): Profile? = profiles.value.firstOrNull { it.id == id }
+    // There is deliberately no `profile(id)` helper here any more.
+    //
+    // It read `profiles.value`, and a composable calling it got a plain property access rather
+    // than a Compose state read — so a screen that used it and nothing else from the list never
+    // subscribed to the list, and never saw a change that arrived after it was composed. That is
+    // exactly how the detail view came to show a stale profile after a save. Composition reads
+    // the collected `profiles`; everything else reads `repository.byId`.
 
     init {
         scope.launch {

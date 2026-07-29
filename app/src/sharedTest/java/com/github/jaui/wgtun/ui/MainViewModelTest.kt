@@ -63,10 +63,11 @@ class MainViewModelTest {
         const val PRIVATE_KEY = "iCFgKn0uJqTMlbCkFPoBSK21QpUEbLm/6NgNjWMLXVM="
         const val PUBLIC_KEY = "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg="
 
-        fun conf() = """
+        fun conf(dns: String = "192.168.1.204") = """
             [Interface]
             PrivateKey = $PRIVATE_KEY
             Address = 10.10.10.2/32
+            DNS = $dns
 
             [Peer]
             PublicKey = $PUBLIC_KEY
@@ -382,6 +383,29 @@ class MainViewModelTest {
     }
 
     @Test
+    fun `editing the DNS server is persisted by the first save`() = runTest {
+        // Named in the report, and the field that made the difference: it is a structured
+        // WireGuard field, so it only reaches the database via WgConfigForm.toConfigText().
+        val id = repository.save(
+            Profile(name = "home", serverUrl = "wss://a.b:443", wgConfigOriginal = conf())
+        )
+        val vm = model()
+        await(vm.profiles) { it.size == 1 }
+
+        vm.openEditor(id)
+        await(vm.screen) { it is Screen.Editor }
+        val form = vm.editorForm.value!!
+        vm.updateEditorForm(form.withWgForm(form.wgForm!!.copy(dnsServers = "1.1.1.1")))
+        vm.saveEditor()
+
+        val saved = await(repository.profiles) {
+            it.single().wgConfigOriginal.contains("1.1.1.1")
+        }.single()
+        assertTrue(saved.wgConfigOriginal, saved.wgConfigOriginal.contains("DNS = 1.1.1.1"))
+        assertFalse(saved.wgConfigOriginal, saved.wgConfigOriginal.contains("192.168.1.204"))
+    }
+
+    @Test
     fun `the detail view sees the rename straight away`() = runTest {
         // The other half of the same report: saved but not shown.
         val id = repository.save(
@@ -396,8 +420,30 @@ class MainViewModelTest {
         vm.saveEditor()
         await(vm.screen) { it is Screen.Detail }
 
+        // Through the flow the UI collects, which is the only way the detail view can learn of it.
         assertEquals("Zuhause", await(vm.profiles) { it.single().name == "Zuhause" }.single().name)
-        assertEquals("Zuhause", vm.profile(id)!!.name)
+        assertEquals("Zuhause", vm.profiles.value.first { it.id == id }.name)
+    }
+
+    @Test
+    fun `an edit made elsewhere reaches the profile list without another navigation`() {
+        // The detail view renders from this flow. It used to read `profiles.value` through a
+        // helper, which is not a Compose state read -- so a save that landed after the screen
+        // was composed never arrived, and only the next navigation brought it in.
+        runTest {
+            val id = repository.save(
+                Profile(name = "home", serverUrl = "wss://a.b:443", wgConfigOriginal = conf())
+            )
+            val vm = model()
+            await(vm.profiles) { it.size == 1 }
+
+            repository.save(repository.byId(id)!!.copy(wgConfigOriginal = conf(dns = "1.1.1.1")))
+
+            assertTrue(
+                await(vm.profiles) { it.single().wgConfigOriginal.contains("1.1.1.1") }
+                    .single().wgConfigOriginal.contains("1.1.1.1")
+            )
+        }
     }
 
     @Test

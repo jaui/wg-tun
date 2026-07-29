@@ -186,7 +186,12 @@ internal fun WgTunApp(ensureVpnPermission: ((Boolean) -> Unit) -> Unit = { it(tr
         )
 
         is Screen.Detail -> {
-            val profile = viewModel.profile(current.profileId)
+            // From the collected list, not `viewModel.profile(id)`. That read `profiles.value`,
+            // which is a plain property access rather than a Compose state read — so this branch
+            // never subscribed to the profile list, and an edit that landed in the database
+            // after the navigation had no way to reach the screen. That is the "only updates on
+            // the second save" bug, and it lived here rather than in the editor.
+            val profile = profiles.firstOrNull { it.id == current.profileId }
             if (profile == null) {
                 // The row was deleted while its detail view was open.
                 LoadingScreen(Modifier.fillMaxSize())
