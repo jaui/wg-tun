@@ -50,6 +50,15 @@ class ProfileRepository(
         if (id == null) dao.observeAll().map { it.firstOrNull() } else dao.observe(id)
     }
 
+    /**
+     * One profile, straight from the database.
+     *
+     * The write paths use this rather than the list the UI is observing: a cached list is only as
+     * current as its subscribers, and "delete the profile the user selected" must not depend on
+     * whether a composable happens to be collecting.
+     */
+    suspend fun byId(id: Long): Profile? = dao.byId(id)
+
     suspend fun currentActive(): Profile? {
         val id = activeProfileId.first()
         return if (id == null) dao.first() else dao.byId(id) ?: dao.first()

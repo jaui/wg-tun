@@ -32,18 +32,37 @@ Other apps
 ## Using it
 
 1. Install the APK on an **arm64 device** (see [ABI support](#abi-support)).
-2. Enter the server URL, e.g. `wss://<host>:443`. The HTTP upgrade path prefix is **optional** —
-   fill it in only if the server was started with one.
-3. Either:
-   - **import the WireGuard app's ZIP export** (or a `.conf`) and press *Start*. Confirm the VPN
-     dialog. The state goes to *Connected*; or
-   - **leave the config empty** and press *Start* for transport-only mode. The state goes to
-     *Transport up*; then point the official WireGuard app at `127.0.0.1:51820`, `MTU 1280`.
-4. Grant the battery-optimisation exemption when offered, or Android will eventually kill the
+2. Tap **+** and add a tunnel: from a file (a WireGuard ZIP export, a single `.conf`, or a
+   photograph of a QR code), by scanning a QR code, or from scratch.
+3. Open it, tap the pencil, and fill in the **wstunnel** card: the server URL,
+   e.g. `wss://<host>:443`. The HTTP upgrade path prefix is **optional** — fill it in only if the
+   server was started with one.
+4. Flip the switch on the row. Confirm the VPN dialog. The row says *Connected*.
+   A profile with **no WireGuard config** is transport-only: it stops at *Transport up*, and the
+   official WireGuard app is then pointed at `127.0.0.1:51820`, `MTU 1280`.
+5. Grant the battery-optimisation exemption from *Settings*, or Android will eventually kill the
    transport in the background.
 
 A quick-settings tile toggles the active profile. Add it from the tile editor in the shade; if
 VPN consent has not been granted yet it opens the app, because a tile cannot show that dialog.
+
+### Screens
+
+Laid out after the official WireGuard app, so the two work the same way where they do the same
+thing:
+
+| Screen | What is on it |
+|---|---|
+| **Tunnel list** | one row per profile, name and switch; long-press for multi-select (delete, export); **+** opens the add sheet; overflow has *Export all*, *Log*, *Settings* |
+| **Detail** | read-only cards: *Interface*, ***wstunnel***, one per *Peer*; overflow shows the QR code, exports, or deletes |
+| **Editor** | the same cards, editable, plus a collapsed *Raw configuration* field |
+| **Log** | wstunnel's output and the app's own notes, with ANSI colours rendered |
+| **Settings** | export all, log, battery optimisation, version |
+
+Two things differ from the original on purpose. The *wstunnel* card has no counterpart there —
+it is a third section of the configuration. And the running row shows *what* the tunnel is doing
+(`Connecting…`, `Transport up`, `Transport lost, reconnecting…`), because wg-tun has states
+between off and on that belong where the user is looking rather than only in the log.
 
 ### Profiles
 
@@ -87,6 +106,47 @@ field as `wss://<host>:443`. Two things are deliberately *not* derived from it:
   config would produce a setting that looks right and never works.
 
 Multi-peer configs are rejected: only one endpoint can be pointed at the local listener.
+
+### Export, and the `# [WSTunnel]` block
+
+Exports come back out in the same shape they went in: a flat ZIP, one `.conf` per profile, plus
+a single-`.conf` and a QR-code route for one profile at a time. All of them are gated behind
+`BiometricPrompt` — an export carries every private key, and on wg-tun also the path prefix.
+
+The wstunnel settings ride along as a block of **comments** at the top of the file:
+
+```
+# [WSTunnel]
+# Name = Zuhause
+# TunnelName = home
+# ServerUrl = wss://vpn.example.net:443
+# PathPrefix = s3cr3t
+# TlsVerify = true
+
+[Interface]
+PrivateKey = ...
+```
+
+Comments, not a real `[WSTunnel]` section, and that is forced rather than chosen.
+`com.wireguard.config.Config.parse` strips everything from `#` onwards, but throws
+`UNKNOWN_SECTION` on a section it does not recognise and `UNKNOWN_ATTRIBUTE` on a key it does not.
+A real section would make every exported file unreadable for `wg-quick`, for the official app —
+and for wg-tun itself, which parses with that very class. `ConfigExporterTest` asserts exactly
+this: an exported `.conf` still parses to the same `Config` as the original.
+
+Two consequences worth knowing:
+
+- **Values at their default are left out**, keeping the block short. It competes with the
+  WireGuard config for room inside one QR code (~2.9 KB at the limit; a config plus block is
+  around 600 bytes, but a long `AllowedIPs` list can reach it — the dialog says so rather than
+  drawing nothing).
+- **Parsing is deliberately lax** — unknown keys ignored, unparseable numbers falling back — which
+  is the opposite of WireGuard's strictness. The block is optional metadata, so a file written by
+  a newer wg-tun has to stay readable by an older one.
+
+`Name` and `TunnelName` are written even when they equal the default: they are the profile's
+identity, not settings, and leaving them out would let an export be renamed by whatever the file
+happened to be called.
 
 ### State machine
 
@@ -204,7 +264,7 @@ and `x86_64` would require cross-compiling wstunnel from its Rust sources.
 .\gradlew.bat :app:connectedDebugAndroidTest  # the same UI tests, plus device-only ones
 ```
 
-Roughly 75 JVM tests and 38 instrumented. The Compose UI tests live in `app/src/sharedTest/java`
+Roughly 200 JVM tests and 38 instrumented. The Compose UI tests live in `app/src/sharedTest/java`
 and are compiled into **both** variants, so one body of tests covers the fast JVM loop and the
 real runtime. With AGP 9 the shared directory has to be wired up via
 `sourceSets[...].kotlin.srcDir` — hanging it off `.java` is accepted silently but the tests then
@@ -313,13 +373,21 @@ re-measured rather than argued about.
 |---|---|
 | `data/Profile.kt` | the Room entity, and the wstunnel command line built from it |
 | `data/ConfigImporter.kt` | ZIP / `.conf` import, with caps against untrusted archives |
+| `data/ConfigExporter.kt` | the way back out: single `.conf`, QR payload, flat ZIP |
+| `data/WsTunnelConf.kt` | the `# [WSTunnel]` comment block, in both directions |
+| `data/WgConfigForm.kt` | a WireGuard config as editable fields, via the official builders |
+| `data/QrCode.kt` | encoding a profile, and reading one out of a picked image |
 | `data/ProfileRepository.kt` | profile store plus the single active-profile pointer |
 | `data/LegacySettings.kt` | one-time migration from the pre-profile DataStore |
 | `tunnel/WstunnelProcess.kt` | child process, output pump, ready marker, orphan cleanup |
 | `tunnel/WgConfigTransformer.kt` | the rewrite table above |
-| `service/TunnelService.kt` | start order, DEGRADED with backoff, notification |
+| `tunnel/TunnelOrchestrator.kt` | the state machine, with no Android in it |
+| `service/TunnelService.kt` | intents, foreground service, notification |
 | `service/TunnelTileService.kt` | quick-settings tile |
-| `ui/` | Compose screen, cards, import dialog |
+| `ui/MainViewModel.kt` | navigation stack, selection, imports — all through `SavedStateHandle` |
+| `ui/WgTunApp.kt` | the launchers, the dialogs, and what needs a `Context` |
+| `ui/screen/` | list, detail, editor, log, settings |
+| `ui/` | the cards those screens are built from |
 
 ## Licences
 

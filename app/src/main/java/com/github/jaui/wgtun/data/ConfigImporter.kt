@@ -22,9 +22,42 @@ data class ImportedTunnel(
     val endpointHost: String?,
     /** Why this entry cannot be used, or null if it is fine. */
     val problem: String?,
+    /** The wstunnel block this file carried, or null if it came from somewhere that writes none. */
+    val wstunnel: WsTunnelSettings? = null,
 ) {
     val isUsable: Boolean get() = problem == null
     val wasRenamed: Boolean get() = name != sourceName
+
+    /**
+     * Folds this tunnel into a profile.
+     *
+     * A wstunnel block, when there is one, wins over everything guessed: it holds what the
+     * exporting device actually used. Without one, only the endpoint *host* is borrowed, and only
+     * to pre-fill an empty server field.
+     *
+     * `remoteHost` and `remotePort` are never derived from the endpoint. The wstunnel server runs
+     * with `--restrict-to localhost:51820`, so from its point of view the forwarding target is its
+     * own loopback — taking the public address from the config would produce a setting that looks
+     * plausible and never works. The port is assumed to be 443 for the same kind of reason: the
+     * endpoint port is WireGuard's UDP port, not the websocket's.
+     *
+     * @param base the profile being overwritten, so an id and deliberate edits survive an import.
+     */
+    fun toProfile(base: Profile = Profile()): Profile {
+        val merged = base.copy(
+            wgConfigOriginal = originalText,
+            tunnelName = name,
+            // A profile still called "Default" is almost certainly unnamed rather than
+            // deliberately named, so the imported tunnel gets to name it.
+            name = if (base.name.isBlank() || base.name == Profile().name) name else base.name,
+            serverUrl = when {
+                base.serverUrl.isNotBlank() -> base.serverUrl
+                endpointHost != null -> "wss://$endpointHost:443"
+                else -> base.serverUrl
+            },
+        )
+        return wstunnel?.applyTo(merged) ?: merged
+    }
 }
 
 data class ImportResult(
@@ -118,8 +151,29 @@ object ConfigImporter {
 
     private fun readEntry(sourceName: String, text: String): ImportedTunnel {
         val name = WgTunnel.sanitiseName(sourceName)
+        val wstunnel = WsTunnelConf.parse(text)
 
-        val parsed = runCatching { Config.parse(BufferedReader(StringReader(text))) }
+        // Stored without the block: `wgConfigOriginal` stays pure WireGuard, and the transport
+        // settings live in their own columns. Keeping both would let them drift apart.
+        //
+        // Only touched when there actually was a block. A file from anywhere else stays verbatim,
+        // down to its trailing newline — that is the contract the whole app is built on.
+        val wireGuard = if (wstunnel == null) text else WsTunnelConf.strip(text).trim()
+
+        // A wg-tun export of a transport-only profile is nothing but the block. That is a
+        // complete, usable profile here even though it is not a WireGuard config at all.
+        if (wireGuard.isEmpty() && wstunnel != null) {
+            return ImportedTunnel(
+                name = wstunnel.tunnelName?.let(WgTunnel::sanitiseName) ?: name,
+                sourceName = sourceName,
+                originalText = "",
+                endpointHost = null,
+                problem = null,
+                wstunnel = wstunnel,
+            )
+        }
+
+        val parsed = runCatching { Config.parse(BufferedReader(StringReader(wireGuard))) }
         val config = parsed.getOrNull()
 
         val problem = when {
@@ -136,13 +190,14 @@ object ConfigImporter {
         return ImportedTunnel(
             name = name,
             sourceName = sourceName,
-            originalText = text,
+            originalText = wireGuard,
             // Only the host is taken, and only to pre-fill the server field. The forwarding
             // target is deliberately NOT derived from it: the server runs with
             // --restrict-to localhost:51820, so from its side the destination is its own
             // loopback, not the public address in this config.
             endpointHost = config?.peers?.firstOrNull()?.endpoint?.orElse(null)?.host,
             problem = problem,
+            wstunnel = wstunnel,
         )
     }
 

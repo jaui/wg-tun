@@ -1,0 +1,108 @@
+package com.github.jaui.wgtun.ui.screen
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.github.jaui.wgtun.tunnel.LogBuffer
+import com.github.jaui.wgtun.ui.ansiAnnotated
+
+/**
+ * wstunnel's output, plus the app's own notes about what it is doing, on a screen of its own —
+ * as the official app does with its `log_viewer_activity`.
+ *
+ * Lines the app wrote itself are marked and tinted, so "the transport reported its listener" is
+ * distinguishable from wstunnel saying so. The copy button exists because this is what gets pasted
+ * into a bug report — and why the path prefix is redacted before it ever lands here.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun LogScreen(lines: List<String>, onBack: () -> Unit, onShare: (String) -> Unit) {
+    val context = LocalContext.current
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(lines.size) {
+        if (lines.isNotEmpty()) listState.animateScrollToItem(lines.lastIndex)
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Log") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    IconButton(onClick = {
+                        context.getSystemService(ClipboardManager::class.java)
+                            ?.setPrimaryClip(ClipData.newPlainText("wg-tun log", LogBuffer.asText()))
+                    }) { Icon(Icons.Default.ContentCopy, contentDescription = "Copy log") }
+                    IconButton(onClick = { onShare(LogBuffer.asText()) }) {
+                        Icon(Icons.Default.Share, contentDescription = "Save log")
+                    }
+                    IconButton(onClick = { LogBuffer.clear() }) {
+                        Icon(Icons.Default.DeleteSweep, contentDescription = "Clear log")
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                .padding(8.dp),
+        ) {
+            if (lines.isEmpty()) {
+                item {
+                    Text(
+                        "No output yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline,
+                    )
+                }
+            }
+            items(lines) { line ->
+                // The marker sits at a fixed column because LogBuffer writes the "HH:mm:ss "
+                // prefix itself -- unlike a search for " * ", this cannot be tripped by a
+                // wstunnel line that happens to contain the same three characters.
+                val internal = line.getOrNull(LogBuffer.MARKER_COLUMN) == '*'
+                val base = if (internal) MaterialTheme.colorScheme.primary else LocalContentColor.current
+                Text(
+                    text = ansiAnnotated(line, base),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                )
+            }
+        }
+    }
+}

@@ -1,6 +1,5 @@
 package com.github.jaui.wgtun.ui
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,20 +19,24 @@ import com.github.jaui.wgtun.data.ImportResult
 import com.github.jaui.wgtun.data.ImportedTunnel
 
 /**
- * Shown after an import when there is something to choose or something to explain.
+ * Shown after an import when there is something to explain.
  *
- * Unusable entries stay visible with their reason rather than being filtered out — a tunnel that
- * silently fails to appear is a worse experience than one that says why it cannot be used.
+ * A report rather than a picker. In the single-screen app an import replaced the one profile on
+ * screen, so a ZIP with four tunnels meant choosing one of them; now every usable tunnel simply
+ * becomes its own row in the list, and there is nothing left to choose. What remains worth showing
+ * is what was *not* taken — an entry that silently fails to appear is a worse experience than one
+ * that says why it could not be used.
+ *
+ * Which is also why this is not raised when everything went in cleanly: there would be nothing on
+ * it but an OK button.
  */
 @Composable
-fun ImportDialog(
-    result: ImportResult,
-    onPick: (ImportedTunnel) -> Unit,
-    onDismiss: () -> Unit,
-) {
+fun ImportDialog(result: ImportResult, onDismiss: () -> Unit) {
+    val imported = result.usable.size
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (result.usable.size > 1) "Choose a tunnel" else "Import") },
+        title = { Text(if (imported > 0) "Imported $imported tunnel(s)" else "Nothing imported") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (result.isEmpty) {
@@ -44,9 +47,7 @@ fun ImportDialog(
                     modifier = Modifier.heightIn(max = 320.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    items(result.tunnels) { tunnel ->
-                        TunnelRow(tunnel = tunnel, onPick = onPick)
-                    }
+                    items(result.tunnels) { tunnel -> TunnelRow(tunnel) }
                 }
 
                 if (result.skipped.isNotEmpty()) {
@@ -67,13 +68,8 @@ fun ImportDialog(
 }
 
 @Composable
-private fun TunnelRow(tunnel: ImportedTunnel, onPick: (ImportedTunnel) -> Unit) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(if (tunnel.isUsable) Modifier.clickable { onPick(tunnel) } else Modifier)
-            .padding(vertical = 6.dp),
-    ) {
+private fun TunnelRow(tunnel: ImportedTunnel) {
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
         Text(
             text = tunnel.name,
             style = MaterialTheme.typography.bodyLarge,

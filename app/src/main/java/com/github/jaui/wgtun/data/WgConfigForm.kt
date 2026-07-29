@@ -1,0 +1,133 @@
+package com.github.jaui.wgtun.data
+
+import com.wireguard.config.Config
+import com.wireguard.config.Interface
+import com.wireguard.config.Peer
+import com.wireguard.crypto.KeyPair
+import java.io.BufferedReader
+import java.io.Serializable
+import java.io.StringReader
+
+/** One `[Peer]` section, string-backed so a half-typed value does not have to be valid. */
+data class WgPeerForm(
+    val publicKey: String = "",
+    val preSharedKey: String = "",
+    val allowedIps: String = "",
+    val endpoint: String = "",
+    val persistentKeepalive: String = "",
+) : Serializable {
+
+    companion object {
+        private const val serialVersionUID = 1L
+
+        fun from(peer: Peer) = WgPeerForm(
+            publicKey = peer.publicKey.toBase64(),
+            preSharedKey = peer.preSharedKey.map { it.toBase64() }.orElse(""),
+            allowedIps = peer.allowedIps.joinToString(", "),
+            endpoint = peer.endpoint.map { it.toString() }.orElse(""),
+            persistentKeepalive = peer.persistentKeepalive.map { it.toString() }.orElse(""),
+        )
+    }
+}
+
+/**
+ * A WireGuard config as an editable form.
+ *
+ * The counterpart to [com.github.jaui.wgtun.ui.FormState] for the WireGuard half: strings
+ * everywhere, so the editor never has to reject a keystroke, and one round of validation at the
+ * end. Building and validating both go through the official `Config.Builder`, which already knows
+ * what a valid address list or endpoint looks like — a second opinion here would only drift from
+ * the one that actually runs the tunnel.
+ *
+ * [from] returns null for text that does not parse. That is the signal for the editor to fall back
+ * to raw-text editing rather than to silently drop whatever it did not understand.
+ */
+data class WgConfigForm(
+    val privateKey: String = "",
+    val addresses: String = "",
+    val dnsServers: String = "",
+    val listenPort: String = "",
+    val mtu: String = "",
+    val excludedApplications: String = "",
+    val peers: List<WgPeerForm> = listOf(WgPeerForm()),
+) : Serializable {
+
+    /** The public key derived from [privateKey], or null while it is not a valid key. */
+    val publicKey: String?
+        get() = runCatching { KeyPair(com.wireguard.crypto.Key.fromBase64(privateKey)) }
+            .getOrNull()?.publicKey?.toBase64()
+
+    /**
+     * Serialises back to `.conf` text, or throws with the reason it cannot.
+     *
+     * Note that this is a *re-serialisation*: comments and field order in the original file do not
+     * survive it. That is why the editor only calls this once a structured field has actually been
+     * changed — an untouched config stays byte-for-byte as it was imported.
+     */
+    fun toConfigText(): String {
+        val interfaceSection = Interface.Builder().apply {
+            parsePrivateKey(privateKey.trim())
+            if (addresses.isNotBlank()) parseAddresses(addresses)
+            if (dnsServers.isNotBlank()) parseDnsServers(dnsServers)
+            if (listenPort.isNotBlank()) parseListenPort(listenPort.trim())
+            if (mtu.isNotBlank()) parseMtu(mtu.trim())
+            if (excludedApplications.isNotBlank()) parseExcludedApplications(excludedApplications)
+        }.build()
+
+        val built = peers.filter { it.publicKey.isNotBlank() }.map { peer ->
+            Peer.Builder().apply {
+                parsePublicKey(peer.publicKey.trim())
+                if (peer.preSharedKey.isNotBlank()) parsePreSharedKey(peer.preSharedKey.trim())
+                if (peer.allowedIps.isNotBlank()) parseAllowedIPs(peer.allowedIps)
+                if (peer.endpoint.isNotBlank()) parseEndpoint(peer.endpoint.trim())
+                if (peer.persistentKeepalive.isNotBlank()) {
+                    parsePersistentKeepalive(peer.persistentKeepalive.trim())
+                }
+            }.build()
+        }
+
+        return Config.Builder()
+            .setInterface(interfaceSection)
+            .addPeers(built)
+            .build()
+            .toWgQuickString()
+    }
+
+    /** A human-readable reason this cannot be serialised, or null. */
+    fun validationError(): String? = when {
+        privateKey.isBlank() -> "The interface needs a private key."
+        peers.none { it.publicKey.isNotBlank() } -> "At least one peer needs a public key."
+        // The wstunnel forwarder points a single endpoint at the local listener; a second peer
+        // would have nowhere to go. Same rule the importer applies.
+        peers.count { it.publicKey.isNotBlank() } > 1 ->
+            "Only one peer is supported — its endpoint is what gets pointed at wstunnel."
+        else -> runCatching { toConfigText() }.exceptionOrNull()?.let { it.message ?: "Invalid." }
+    }
+
+    companion object {
+        private const val serialVersionUID = 1L
+
+        /** @return null when [text] is not a WireGuard config this can round-trip. */
+        fun from(text: String): WgConfigForm? {
+            if (text.isBlank()) return WgConfigForm()
+            val config = runCatching {
+                Config.parse(BufferedReader(StringReader(WsTunnelConf.strip(text))))
+            }.getOrNull() ?: return null
+
+            val iface = config.`interface`
+            return WgConfigForm(
+                privateKey = iface.keyPair.privateKey.toBase64(),
+                addresses = iface.addresses.joinToString(", "),
+                dnsServers = (iface.dnsServers.map { it.hostAddress ?: it.toString() } +
+                    iface.dnsSearchDomains).joinToString(", "),
+                listenPort = iface.listenPort.map { it.toString() }.orElse(""),
+                mtu = iface.mtu.map { it.toString() }.orElse(""),
+                excludedApplications = iface.excludedApplications.joinToString(", "),
+                peers = config.peers.map(WgPeerForm::from).ifEmpty { listOf(WgPeerForm()) },
+            )
+        }
+
+        /** A fresh key pair, as the editor's "generate" button. */
+        fun generatePrivateKey(): String = KeyPair().privateKey.toBase64()
+    }
+}

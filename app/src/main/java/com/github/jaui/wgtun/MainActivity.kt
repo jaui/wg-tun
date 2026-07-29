@@ -5,16 +5,22 @@ import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import com.github.jaui.wgtun.tunnel.LogBuffer
-import com.github.jaui.wgtun.ui.MainScreen
+import com.github.jaui.wgtun.ui.WgTunApp
 import com.github.jaui.wgtun.ui.WgTunTheme
 
-class MainActivity : ComponentActivity() {
+/**
+ * A [FragmentActivity] rather than a bare `ComponentActivity`, which is the only reason
+ * `androidx.fragment` is a dependency: `BiometricPrompt` attaches to a fragment manager so it can
+ * survive the configuration change that unlocking the device can cause. Nothing else here uses
+ * fragments, and the app has no layout XML.
+ */
+class MainActivity : FragmentActivity() {
 
     private val requestNotificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* advisory only */ }
@@ -49,7 +55,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             WgTunTheme {
-                MainScreen(ensureVpnPermission = ::ensureVpnPermission)
+                WgTunApp(ensureVpnPermission = ::ensureVpnPermission)
             }
         }
     }

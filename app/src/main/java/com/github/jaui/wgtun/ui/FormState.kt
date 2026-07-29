@@ -2,13 +2,19 @@ package com.github.jaui.wgtun.ui
 
 import com.github.jaui.wgtun.data.ImportedTunnel
 import com.github.jaui.wgtun.data.Profile
+import com.github.jaui.wgtun.data.WgConfigForm
 import com.github.jaui.wgtun.tunnel.WgConfigTransformer
+import java.io.Serializable
 
 /**
  * String-backed mirror of [Profile], so a half-typed number does not have to be a valid Int.
  *
  * Every numeric field falls back to the profile default when it cannot be parsed; the real
- * complaint comes from [Profile.validationError], which the UI shows before starting.
+ * complaint comes from [Profile.validationError], which the editor shows before saving.
+ *
+ * `Serializable` so the editor's unsaved state can live in a `SavedStateHandle` and survive a
+ * rotation. Plain `Serializable` rather than `@Parcelize`: it costs no Gradle plugin, and this is
+ * one small object written once per configuration change, not a hot path.
  */
 internal data class FormState(
     val id: Long = 0,
@@ -29,11 +35,33 @@ internal data class FormState(
     val websocketPingFrequencySec: String = "30",
     val rustLog: String = "info",
 
+    /** The `.conf` text, verbatim. Stays the source of truth unless [wgFormEdited] says otherwise. */
     val wgConfig: String = "",
+    /** The same config as structured fields, or null when it does not parse. */
+    val wgForm: WgConfigForm? = WgConfigForm(),
+    /**
+     * Whether a structured field has actually been touched.
+     *
+     * The pivot of the whole editor. Re-serialising through `Config.Builder` loses comments and
+     * field order, and an imported config that the user only looked at must come back out exactly
+     * as it went in. So the raw text wins until the moment somebody edits a field, and only then
+     * does [wgForm] become the source of truth.
+     */
+    val wgFormEdited: Boolean = false,
+
     val tunnelName: String = "wgtun",
     val mtu: String = WgConfigTransformer.TUNNELLED_MTU.toString(),
     val tunnelEnabled: Boolean = true,
-) {
+) : Serializable {
+
+    /** The config text as it would be saved. */
+    val effectiveWgConfig: String
+        get() {
+            val form = wgForm
+            if (!wgFormEdited || form == null) return wgConfig
+            return runCatching { form.toConfigText() }.getOrDefault(wgConfig)
+        }
+
     fun toProfile(): Profile {
         val defaults = Profile()
         return Profile(
@@ -55,39 +83,40 @@ internal data class FormState(
             websocketPingFrequencySec = websocketPingFrequencySec.toIntOrNull()
                 ?: defaults.websocketPingFrequencySec,
             rustLog = rustLog,
-            wgConfigOriginal = wgConfig,
+            wgConfigOriginal = effectiveWgConfig,
             tunnelName = tunnelName,
             mtu = mtu.toIntOrNull() ?: defaults.mtu,
             tunnelEnabled = tunnelEnabled,
         )
     }
 
+    /** Replaces the raw config text, re-deriving the structured view from it. */
+    fun withRawConfig(text: String): FormState =
+        copy(wgConfig = text, wgForm = WgConfigForm.from(text), wgFormEdited = false)
+
+    /** Records an edit to a structured field, which makes [wgForm] the source of truth. */
+    fun withWgForm(form: WgConfigForm): FormState = copy(wgForm = form, wgFormEdited = true)
+
     /**
      * Takes over an imported tunnel.
      *
-     * Only the host of the original `Endpoint` is used, and only to pre-fill an empty server
-     * field. `remoteHost` and `remotePort` are deliberately left alone: the wstunnel server runs
-     * with `--restrict-to localhost:51820`, so from its point of view the forwarding target is
-     * its own loopback — deriving it from the public address would produce a setting that looks
-     * plausible and never works.
+     * Delegates to [ImportedTunnel.toProfile], which is also what the list screen imports
+     * through — the merge rules are subtle enough (see there) that a second copy of them here
+     * would drift.
      *
-     * The port is assumed to be 443 rather than taken from the endpoint, because the endpoint
-     * port is WireGuard's UDP port. An existing entry is never overwritten.
+     * Round-tripping through [Profile] costs a half-typed number its exact text, since
+     * [toProfile] coerces what it cannot parse. Acceptable: an import replaces the form anyway.
      */
-    fun applyImported(tunnel: ImportedTunnel): FormState = copy(
-        wgConfig = tunnel.originalText,
-        tunnelName = tunnel.name,
-        // A profile still called "Default" is almost certainly unnamed rather than deliberately
-        // named, so the imported tunnel gets to name it.
-        name = if (name.isBlank() || name == "Default") tunnel.name else name,
-        serverUrl = when {
-            serverUrl.isNotBlank() -> serverUrl
-            tunnel.endpointHost != null -> "wss://${tunnel.endpointHost}:443"
-            else -> serverUrl
-        },
-    )
+    fun applyImported(tunnel: ImportedTunnel): FormState = from(tunnel.toProfile(toProfile()))
+
+    /** Everything [Profile.validationError] complains about, plus the WireGuard half. */
+    fun validationError(): String? =
+        toProfile().validationError()
+            ?: (if (wgFormEdited) wgForm?.validationError() else null)
 
     companion object {
+        private const val serialVersionUID = 1L
+
         fun from(profile: Profile) = FormState(
             id = profile.id,
             name = profile.name,
@@ -106,26 +135,11 @@ internal data class FormState(
             websocketPingFrequencySec = profile.websocketPingFrequencySec.toString(),
             rustLog = profile.rustLog,
             wgConfig = profile.wgConfigOriginal,
+            wgForm = WgConfigForm.from(profile.wgConfigOriginal),
+            wgFormEdited = false,
             tunnelName = profile.tunnelName,
             mtu = profile.mtu.toString(),
             tunnelEnabled = profile.tunnelEnabled,
         )
     }
 }
-
-// Test tags, so UI tests can address fields unambiguously -- several of them legitimately hold
-// the same text (both ports default to 51820).
-internal const val TAG_PROFILE_MENU = "action:profileMenu"
-internal const val TAG_PROFILE_NAME = "field:profileName"
-internal const val TAG_SERVER_URL = "field:serverUrl"
-internal const val TAG_PATH_PREFIX = "field:pathPrefix"
-internal const val TAG_LOCAL_PORT = "field:localPort"
-internal const val TAG_REMOTE_PORT = "field:remotePort"
-internal const val TAG_REMOTE_HOST = "field:remoteHost"
-internal const val TAG_WG_CONFIG = "field:wgConfig"
-internal const val TAG_WG_CONFIG_REVEAL = "action:revealWgConfig"
-internal const val TAG_MTU = "field:mtu"
-internal const val TAG_IMPORT = "action:import"
-internal const val TAG_TUNNEL_NAME = "label:tunnelName"
-internal const val TAG_TLS_VERIFY = "switch:tlsVerify"
-internal const val TAG_TUNNEL_ENABLED = "switch:tunnelEnabled"

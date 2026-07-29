@@ -16,10 +16,20 @@ class WgTunnel(private val tunnelName: String = DEFAULT_NAME) : Tunnel {
     companion object {
         const val DEFAULT_NAME = "wgtun"
 
+        /**
+         * Whether [c] may appear in a tunnel name.
+         *
+         * Spelled out rather than `isLetterOrDigit()`, which is true for 'ü' and every other
+         * letter Unicode knows — while [Tunnel.NAME_PATTERN] is `[a-zA-Z0-9_=+.-]` and knows
+         * none of them. A file called `Büro.conf` used to survive [sanitiseName] unchanged and
+         * then fail the `require` below, at tunnel construction, long after the import.
+         */
+        fun isNameChar(c: Char): Boolean =
+            c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c in "_=+.-"
+
         /** Trims and sanitises an arbitrary string into something WireGuard accepts. */
         fun sanitiseName(raw: String): String {
-            val cleaned = raw.filter { it.isLetterOrDigit() || it in "_=+.-" }
-                .take(Tunnel.NAME_MAX_LENGTH)
+            val cleaned = raw.filter(::isNameChar).take(Tunnel.NAME_MAX_LENGTH)
             return cleaned.ifEmpty { DEFAULT_NAME }
         }
     }

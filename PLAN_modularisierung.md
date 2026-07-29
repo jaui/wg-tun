@@ -165,22 +165,38 @@ Architektur der UI-Schicht spürbar.
 - [x] Löschen des aktiven Profils setzt den Zeiger auf ein verbleibendes
 - [x] Löschen des letzten Profils hinterlässt keinen Zeiger ins Leere
 
-### Schritt 3 — ViewModel für den Screen
+### Schritt 3 — ViewModel für den Screen — **erledigt**
 
-*Behebt Befund B.*
+*Behebt Befund B.* Fiel mit dem UI-Umbau auf WireGuard-Optik zusammen und war dort keine Option
+mehr: mit fünf Screens braucht es ohnehin einen Ort für den Navigationszustand.
 
-- [ ] `ui/MainViewModel.kt` übernimmt Formularzustand, Repository-Aufrufe, Import-Behandlung
-- [ ] Zustand über `SavedStateHandle`, damit Drehung ungespeicherte Eingaben nicht verwirft
-- [ ] Repository-Aufrufe in `viewModelScope` statt `rememberCoroutineScope`
-- [ ] `MainScreen` wird auf reine Darstellung reduziert und bleibt damit so testbar wie jetzt
-- [ ] Abhängigkeit: `androidx.lifecycle:lifecycle-viewmodel-compose`
+- [x] `ui/MainViewModel.kt` übernimmt Navigation, Auswahl, Repository-Aufrufe, Import
+- [x] Zustand über `SavedStateHandle` — Backstack als `ArrayList<String>`, Auswahl als `LongArray`,
+      beides ohne `Parcelable` und damit auch prozesstodfest
+- [x] Repository-Aufrufe in `viewModelScope` statt `rememberCoroutineScope`
+- [x] Abhängigkeit: `androidx.lifecycle:lifecycle-viewmodel-compose`
+- [x] **Abweichung vom Plan** — der Formularzustand des Editors liegt *nicht* im ViewModel,
+      sondern in `WgTunApp` (`remember`), weil er nur so lange lebt wie der Editor offen ist.
+      `FormState` ist dafür `Serializable` geworden. Und: `TunnelService.start/stop` bleibt
+      bewusst draußen, weil der VPN-Zustimmungsdialog eine Activity braucht; `activate()` erledigt
+      nur den persistenten Teil und gibt das Profil zurück.
 
-### Schritt 4 — Dateien schneiden
+**Nebenbefund, beim Testen gefunden:** `profiles` lief zuerst als
+`stateIn(…, SharingStarted.WhileSubscribed)`. Das ist falsch, sobald `.value` von etwas anderem
+als einer Composable gelesen wird — `activate()` und `delete()` sahen dann eine leere Liste,
+je nachdem wer gerade sammelte. Jetzt `Eagerly`, und die Schreibpfade gehen über
+`ProfileRepository.byId` statt über den UI-Cache.
 
-- [ ] `Cards.kt` → `StatusCard.kt`, `ServerCard.kt`, `WireGuardCard.kt`, `FormFields.kt`
-- [ ] `TunnelService.kt` → Notification-Bau nach `service/TunnelNotification.kt`
-- [ ] Prüfen, ob der Screen von `Column` + `verticalScroll` auf `LazyColumn` wechseln sollte —
-      erst messen, ob es auf echter Hardware überhaupt spürbar ist
+### Schritt 4 — Dateien schneiden — **erledigt**
+
+- [x] `Cards.kt` (521 Z.) → `FormFields.kt` (gemeinsame Widgets), `WsTunnelCard.kt`,
+      `WireGuardCards.kt`; Testtags nach `TestTags.kt`
+- [x] `MainScreen.kt` und `ProfileBar.kt` entfallen ersatzlos — die Tunnel-Liste ersetzt das
+      Profil-Dropdown und schließt damit auch die Testlücke aus Abschnitt 2
+- [x] `LazyColumn` für die Liste; Detail und Editor bleiben `Column` + `verticalScroll`, weil sie
+      eine feste, kleine Zahl von Karten haben
+- [ ] `TunnelService.kt` → Notification-Bau nach `service/TunnelNotification.kt` (offen; die Datei
+      liegt mit 240 Zeilen aber nicht mehr im kritischen Bereich)
 
 ---
 
@@ -232,8 +248,29 @@ Aussehen; Screenshot-Tests würden vor allem Wartungsaufwand erzeugen.
 
 ## 7. Offene Punkte
 
-- [ ] Lohnt `LazyColumn` für den Screen? Erst auf echter Hardware messen.
+- [x] Lohnt `LazyColumn` für den Screen? Erledigt durch den Umbau: die Tunnel-Liste ist eine,
+      die übrigen Screens brauchen keine.
 - [ ] Soll `TunnelTileService` automatisiert getestet werden, oder bleibt manuelle Prüfung
       angemessen? Der Nutzen ist gering, der Aufwand für Systemdialoge hoch.
 - [ ] Nach Schritt 1: Abdeckungsziel festlegen, das etwas bedeutet — sinnvollerweise auf die
       reine Logik bezogen, nicht auf die Gesamtzahl.
+- [ ] Peer-Statistiken (übertragene Bytes, letzter Handshake) im Detail-Screen. Braucht
+      `Backend.getStatistics` durch `GoBackendWireGuard` durchgereicht plus einen Poll-Timer;
+      bewusst zurückgestellt, weil der Rest davon nicht abhängt.
+
+## 8. Nachtrag zum UI-Umbau
+
+Der Umbau auf die Struktur der offiziellen WireGuard-App (Tunnel-Liste → Detail → Editor, plus
+Log und Einstellungen) hat drei Fehler sichtbar gemacht, die vorher niemand bemerkt hatte:
+
+| Fehler | Wie er auffiel |
+|---|---|
+| `WgTunnel.sanitiseName` ließ `ü` durch (`isLetterOrDigit()` ist dafür true), obwohl `Tunnel.NAME_PATTERN` ASCII-only ist — ein Import namens `Büro.conf` wäre erst viel später am `require` im Konstruktor gescheitert | Round-Trip-Test des ZIP-Exports |
+| `profiles` als `WhileSubscribed`, aber `.value` aus Nicht-Composables gelesen | `MainViewModelTest`, wo niemand sammelt |
+| `painterResource(R.mipmap.ic_launcher)` kann ein Adaptive Icon gar nicht laden | erster Lauf von `TunnelListUiTest` |
+
+Dazu ein Stolperstein beim Testen selbst: `viewModelScope` hängt an `Dispatchers.Main`, den
+Robolectric mit dem echten Main-Looper hinterlegt. `advanceUntilIdle()` treibt dann den
+Test-Scheduler, während die zu prüfende Arbeit woanders läuft — und Room und DataStore arbeiten
+ohnehin auf eigenen Threads. Lösung: `Dispatchers.setMain(UnconfinedTestDispatcher())` plus ein
+`await`-Helfer, der über `withContext(Dispatchers.Default)` auf echte Zeit zurückwechselt.

@@ -41,8 +41,8 @@ android {
         applicationId = "com.github.jaui.wgtun"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 4
-        versionName = "0.4.0"
+        versionCode = 5
+        versionName = "0.5.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // Upstream wstunnel only publishes an android_arm64 build, and this is the only ABI
@@ -107,6 +107,9 @@ android {
 
     buildFeatures {
         compose = true
+        // The settings screen shows the version, and reading it from BuildConfig keeps it from
+        // drifting away from the one Gradle actually built.
+        buildConfig = true
     }
 
     // The Compose UI tests live in src/sharedTest and are compiled into both variants: on the
@@ -214,6 +217,7 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
@@ -229,6 +233,14 @@ dependencies {
 
     // Declared now so phase 2 does not start with a dependency-resolution surprise.
     implementation(libs.wireguard.tunnel)
+
+    // QR codes: the scanner activity plus the encoder behind the "show this profile" dialog.
+    implementation(libs.zxing.android.embedded)
+
+    // BiometricPrompt guards the export paths -- and is the reason MainActivity has to be a
+    // FragmentActivity rather than a bare ComponentActivity.
+    implementation(libs.androidx.fragment.ktx)
+    implementation(libs.androidx.biometric)
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
