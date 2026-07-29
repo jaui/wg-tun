@@ -60,9 +60,7 @@ thing:
 | **Settings** | export all, log, battery optimisation, version |
 
 Three things differ from the original on purpose. The *wstunnel* card has no counterpart there —
-it is a third section of the configuration, and it also holds the **tunnel name**, because wg-tun
-has two names where the official app has one and next to *Profile name* the two read as
-duplicates. The running row shows *what* the tunnel is doing (`Connecting…`, `Transport up`,
+it is a third section of the configuration. The running row shows *what* the tunnel is doing (`Connecting…`, `Transport up`,
 `Transport lost, reconnecting…`), because wg-tun has states between off and on that belong where
 the user is looking rather than only in the log. And the detail screen ends with the whole
 configuration as text — collapsed, and showing the *export* form, comment block included, so the
@@ -90,6 +88,12 @@ from ever finishing and hang every test of the state machine.
 
 Each profile carries its own transport settings and WireGuard config, plus a **Route through
 wstunnel** switch.
+
+There is **one name**. The profile name is what you type; the network interface's name — what
+Android's VPN settings show, `[a-zA-Z0-9_=+.-]{1,15}` — is derived from it by
+`WgTunnel.sanitiseName`, and the editor says what it will be. It used to be a second field, which
+carried no decision the first had not already made and was read as a duplicate of it. For the same
+reason the export's comment block has no `TunnelName` key: two copies of one thing can disagree.
 
 **Off, the app behaves like the official WireGuard app.** The config is used exactly as written —
 no endpoint rewrite, no forced MTU, no excluded package, and wstunnel is never started. Multi-peer
@@ -152,7 +156,6 @@ The wstunnel settings ride along as a block of **comments** at the top of the fi
 ```
 # [WSTunnel]
 # Name = Zuhause
-# TunnelName = home
 # ServerUrl = wss://vpn.example.net:443
 # PathPrefix = s3cr3t
 # TlsVerify = true
@@ -178,9 +181,8 @@ Two consequences worth knowing:
   is the opposite of WireGuard's strictness. The block is optional metadata, so a file written by
   a newer wg-tun has to stay readable by an older one.
 
-`Name` and `TunnelName` are written even when they equal the default: they are the profile's
-identity, not settings, and leaving them out would let an export be renamed by whatever the file
-happened to be called.
+`Name` is written even when it equals the default: it is the profile's identity, not a setting,
+and leaving it out would let an export be renamed by whatever the file happened to be called.
 
 ### State machine
 

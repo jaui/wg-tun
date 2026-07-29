@@ -62,6 +62,14 @@ data class Profile(
     // -- WireGuard ---------------------------------------------------------------------
     /** The exported `.conf`, verbatim. Blank means transport-only. */
     val wgConfigOriginal: String = "",
+    /**
+     * The network interface's name, as it appears in Android's VPN settings.
+     *
+     * **Derived from [name]**, never edited on its own — every write goes through
+     * `WgTunnel.sanitiseName(name)`. It used to be a field of its own, and next to the profile
+     * name the two were simply read as duplicates. Kept as a column rather than computed on
+     * access so the value a tunnel actually ran under stays recorded.
+     */
     val tunnelName: String = WgTunnel.DEFAULT_NAME,
     val mtu: Int = WgConfigTransformer.TUNNELLED_MTU,
     /** false runs WireGuard straight at its original endpoint, bypassing wstunnel entirely. */
@@ -135,10 +143,6 @@ data class Profile(
     fun validationError(): String? = when {
         name.isBlank() ->
             "Profile name is empty."
-        // Checked rather than defaulted: `WgTunnel.sanitiseName` would quietly turn an empty one
-        // into "wgtun", and a tunnel named after nothing the user typed is worse than a refusal.
-        managesWireGuard && tunnelName.isBlank() ->
-            "Tunnel name is empty."
         tunnelEnabled && serverUrl.isBlank() ->
             "Server URL is empty."
         tunnelEnabled && !serverUrl.startsWith("wss://") && !serverUrl.startsWith("ws://") ->

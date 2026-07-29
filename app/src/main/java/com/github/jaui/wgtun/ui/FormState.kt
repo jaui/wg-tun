@@ -4,6 +4,7 @@ import com.github.jaui.wgtun.data.ImportedTunnel
 import com.github.jaui.wgtun.data.Profile
 import com.github.jaui.wgtun.data.WgConfigForm
 import com.github.jaui.wgtun.tunnel.WgConfigTransformer
+import com.github.jaui.wgtun.tunnel.WgTunnel
 import java.io.Serializable
 
 /**
@@ -49,10 +50,18 @@ internal data class FormState(
      */
     val wgFormEdited: Boolean = false,
 
-    val tunnelName: String = "wgtun",
     val mtu: String = WgConfigTransformer.TUNNELLED_MTU.toString(),
     val tunnelEnabled: Boolean = true,
 ) : Serializable {
+
+    /**
+     * The network interface's name, derived from [name].
+     *
+     * Not a field of its own any more: two name inputs next to each other were read as duplicates
+     * of one another, and the second one had no decision in it that the first did not already
+     * make. Shown in the editor as feedback under the profile name, never as a second input.
+     */
+    val tunnelName: String get() = WgTunnel.sanitiseName(name.trim())
 
     /** The config text as it would be saved. */
     val effectiveWgConfig: String
@@ -145,7 +154,6 @@ internal data class FormState(
             wgConfig = profile.wgConfigOriginal,
             wgForm = WgConfigForm.from(profile.wgConfigOriginal),
             wgFormEdited = false,
-            tunnelName = profile.tunnelName,
             mtu = profile.mtu.toString(),
             tunnelEnabled = profile.tunnelEnabled,
         )

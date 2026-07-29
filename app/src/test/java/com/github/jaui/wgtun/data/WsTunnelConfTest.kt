@@ -26,7 +26,7 @@ class WsTunnelConfTest {
             connectionRetryMaxBackoffSec = 45,
             websocketPingFrequencySec = 15,
             rustLog = "debug",
-            tunnelName = "home",
+            tunnelName = "Zuhause",
             mtu = 1420,
             tunnelEnabled = false,
         )
@@ -57,7 +57,6 @@ class WsTunnelConfTest {
             listOf(
                 "# ${WsTunnelConf.HEADER}",
                 "# Name = Plain",
-                "# TunnelName = wgtun",
                 "# ServerUrl = wss://a.b:443",
             ),
             rendered.trim().lines(),
@@ -65,13 +64,19 @@ class WsTunnelConfTest {
     }
 
     @Test
-    fun `the names are written even though they are the defaults`() {
-        // They are the profile's identity, not settings. Skipping them would leave an export of
-        // an unnamed profile to be named after whatever the file happened to be called.
-        val rendered = WsTunnelConf.render(Profile())
+    fun `the name is written even though it is the default`() {
+        // It is the profile's identity, not a setting. Skipping it would leave an export of an
+        // unnamed profile to be named after whatever the file happened to be called.
+        assertTrue(WsTunnelConf.render(Profile()).contains("# Name = Default"))
+    }
 
-        assertTrue(rendered.contains("# Name = Default"))
-        assertTrue(rendered.contains("# TunnelName = wgtun"))
+    @Test
+    fun `the interface name is not carried, it is derived from the name`() {
+        // Two copies of the same thing can disagree; one cannot. It also keeps the QR smaller.
+        val rendered = WsTunnelConf.render(FULL)
+
+        assertFalse(rendered.contains("TunnelName"))
+        assertEquals("Zuhause", WsTunnelConf.parse(rendered)!!.applyTo(Profile()).tunnelName)
     }
 
     @Test

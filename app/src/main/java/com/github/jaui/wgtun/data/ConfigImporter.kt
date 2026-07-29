@@ -52,16 +52,20 @@ data class ImportedTunnel(
      * @param base the profile being overwritten, so an id and deliberate edits survive an import.
      */
     fun toProfile(base: Profile = Profile()): Profile {
+        // A profile still called "Default" is almost certainly unnamed rather than deliberately
+        // named, so the imported tunnel gets to name it.
+        val profileName =
+            if (base.name.isBlank() || base.name == Profile().name) name else base.name
+
         val merged = base.copy(
             wgConfigOriginal = originalText,
-            tunnelName = name,
+            name = profileName,
+            // Always derived, never carried: one name in the app.
+            tunnelName = WgTunnel.sanitiseName(profileName),
             // A config wstunnel cannot carry lands as a direct profile. Safe against the block
             // overriding it back: `TunnelEnabled` is only written out when it is false, so
             // applyTo below can turn tunnelling off but never on.
             tunnelEnabled = base.tunnelEnabled && tunnellable,
-            // A profile still called "Default" is almost certainly unnamed rather than
-            // deliberately named, so the imported tunnel gets to name it.
-            name = if (base.name.isBlank() || base.name == Profile().name) name else base.name,
             serverUrl = when {
                 base.serverUrl.isNotBlank() -> base.serverUrl
                 endpointHost != null -> "wss://$endpointHost:443"
@@ -176,7 +180,8 @@ object ConfigImporter {
         // complete, usable profile here even though it is not a WireGuard config at all.
         if (wireGuard.isEmpty() && wstunnel != null) {
             return ImportedTunnel(
-                name = wstunnel.tunnelName?.let(WgTunnel::sanitiseName) ?: name,
+                // The block's own `Name` wins over the file name it happened to be saved under.
+                name = wstunnel.name?.let(WgTunnel::sanitiseName) ?: name,
                 sourceName = sourceName,
                 originalText = "",
                 endpointHost = null,

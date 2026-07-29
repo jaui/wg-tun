@@ -163,39 +163,47 @@ class TunnelEditorUiTest {
     }
 
     @Test
-    fun `the tunnel name is filtered to what WireGuard accepts`() {
+    fun `there is only one name to type`() {
+        // A second field for the interface name carried no decision the profile name had not
+        // already made, and next to it was simply read as a duplicate.
+        show()
+
+        compose.onNodeWithTag(TAG_TUNNEL_NAME).assertDoesNotExist()
+        compose.onNodeWithTag(TAG_PROFILE_NAME).assertExists()
+    }
+
+    @Test
+    fun `the profile name sets the interface name, sanitised`() {
         // 'ü' passes isLetterOrDigit but not WireGuard's ASCII-only name pattern, and used to get
         // through only to fail at tunnel construction.
         show()
 
-        compose.onNodeWithTag(TAG_TUNNEL_NAME).performTextReplacement("Büro")
+        compose.onNodeWithTag(TAG_PROFILE_NAME).performTextReplacement("Büro Berlin")
 
-        assertEquals("Bro", current().tunnelName)
+        assertEquals("Büro Berlin", current().name)
+        assertEquals("BroBerlin", current().tunnelName)
+        // And the editor says so, rather than leaving the derivation invisible.
+        compose.onNodeWithText("The VPN tunnel will be called \"BroBerlin\".").assertExists()
     }
 
     @Test
-    fun `clearing the tunnel name leaves it empty instead of snapping back`() {
-        // It used to run through sanitiseName, whose empty-string fallback is "wgtun". Clearing
-        // the field to type a new name put "wgtun" back under the cursor, and whatever was typed
-        // next landed after it.
+    fun `a long profile name is truncated for the interface`() {
         show()
 
-        compose.onNodeWithTag(TAG_TUNNEL_NAME).performTextClearance()
-        assertEquals("", current().tunnelName)
+        compose.onNodeWithTag(TAG_PROFILE_NAME).performTextReplacement("abcdefghijklmnopqrstuv")
 
-        compose.onNodeWithTag(TAG_TUNNEL_NAME).performTextInput("office")
-        assertEquals("office", current().tunnelName)
+        assertEquals("abcdefghijklmno", current().tunnelName)
     }
 
     @Test
-    fun `an empty tunnel name is refused rather than silently named wgtun`() {
+    fun `an empty profile name is refused`() {
         show()
 
-        compose.onNodeWithTag(TAG_TUNNEL_NAME).performTextClearance()
+        compose.onNodeWithTag(TAG_PROFILE_NAME).performTextClearance()
         compose.onNodeWithTag(TAG_SAVE).performClick()
 
         assertEquals(null, saved)
-        compose.onNodeWithText("Tunnel name is empty.").assertIsDisplayed()
+        compose.onNodeWithText("Profile name is empty.").assertIsDisplayed()
     }
 
     @Test

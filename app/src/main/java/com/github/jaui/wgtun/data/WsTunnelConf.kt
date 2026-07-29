@@ -1,5 +1,7 @@
 package com.github.jaui.wgtun.data
 
+import com.github.jaui.wgtun.tunnel.WgTunnel
+
 /**
  * The wstunnel half of a profile, as it travels inside an exported `.conf`.
  *
@@ -23,13 +25,14 @@ data class WsTunnelSettings(
     val connectionRetryMaxBackoffSec: Int? = null,
     val websocketPingFrequencySec: Int? = null,
     val rustLog: String? = null,
-    val tunnelName: String? = null,
     val mtu: Int? = null,
     val tunnelEnabled: Boolean? = null,
 ) {
     /** Overlays whatever the block carried onto [profile], leaving the rest untouched. */
     fun applyTo(profile: Profile): Profile = profile.copy(
         name = name ?: profile.name,
+        // Derived rather than carried: one name in the block, one name in the app.
+        tunnelName = name?.let(WgTunnel::sanitiseName) ?: profile.tunnelName,
         serverUrl = serverUrl ?: profile.serverUrl,
         pathPrefix = pathPrefix ?: profile.pathPrefix,
         localBind = localBind ?: profile.localBind,
@@ -45,7 +48,6 @@ data class WsTunnelSettings(
             connectionRetryMaxBackoffSec ?: profile.connectionRetryMaxBackoffSec,
         websocketPingFrequencySec = websocketPingFrequencySec ?: profile.websocketPingFrequencySec,
         rustLog = rustLog ?: profile.rustLog,
-        tunnelName = tunnelName ?: profile.tunnelName,
         mtu = mtu ?: profile.mtu,
         tunnelEnabled = tunnelEnabled ?: profile.tunnelEnabled,
     )
@@ -98,7 +100,6 @@ object WsTunnelConf {
         const val MAX_BACKOFF = "ConnectionRetryMaxBackoffSec"
         const val PING_FREQUENCY = "WebsocketPingFrequencySec"
         const val RUST_LOG = "RustLog"
-        const val TUNNEL_NAME = "TunnelName"
         const val MTU = "Mtu"
         const val TUNNEL_ENABLED = "TunnelEnabled"
     }
@@ -122,11 +123,14 @@ object WsTunnelConf {
             if (value != default) put(key, value)
         }
 
-        // Always written, both of them: these are the profile's identity rather than settings.
-        // Leaving them out when they equal the default would mean an export of a profile named
-        // "Default" comes back named after whatever the file happened to be called.
+        // Always written: this is the profile's identity rather than a setting. Leaving it out
+        // when it equals the default would mean an export of a profile named "Default" comes
+        // back named after whatever the file happened to be called.
+        //
+        // The interface name is deliberately not in the block: it is `sanitiseName(Name)`, so
+        // carrying it would be a second copy of the same thing that could disagree with the
+        // first — plus twenty bytes of QR payload for nothing.
         put(Key.NAME, profile.name)
-        put(Key.TUNNEL_NAME, profile.tunnelName)
 
         putIfSet(Key.SERVER_URL, profile.serverUrl, defaults.serverUrl)
         if (includeSecrets) putIfSet(Key.PATH_PREFIX, profile.pathPrefix, defaults.pathPrefix)
@@ -217,7 +221,6 @@ object WsTunnelConf {
             connectionRetryMaxBackoffSec = int(Key.MAX_BACKOFF),
             websocketPingFrequencySec = int(Key.PING_FREQUENCY),
             rustLog = str(Key.RUST_LOG),
-            tunnelName = str(Key.TUNNEL_NAME)?.takeIf { it.isNotBlank() },
             mtu = int(Key.MTU),
             tunnelEnabled = bool(Key.TUNNEL_ENABLED),
         )

@@ -259,11 +259,18 @@ internal fun InterfaceEditorCard(
             value = form.name,
             onValueChange = { onChange(form.copy(name = it)) },
             label = "Profile name",
+            // Feedback, not a second input. The interface name is `sanitiseName(profile name)`,
+            // and a field of its own carried no decision the profile name had not already made —
+            // it was only ever read as a duplicate of it. Saying what it will be keeps the
+            // derivation visible without asking anybody to keep two things in step.
+            supportingText = if (form.name.isBlank()) {
+                "Also names the VPN tunnel in Android's settings."
+            } else {
+                "The VPN tunnel will be called \"${form.tunnelName}\"."
+            },
             trim = false,
             modifier = Modifier.testTag(TAG_PROFILE_NAME),
         )
-        // The tunnel name used to sit here, directly under the profile name, where the two read
-        // as duplicates of each other. It lives in the transport card now.
 
         if (wg == null) {
             Text(

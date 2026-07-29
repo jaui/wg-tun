@@ -59,7 +59,7 @@ class TunnelDetailUiTest {
             name = "home",
             serverUrl = "wss://vpn.example.net:443",
             pathPrefix = "s3cr3t",
-            tunnelName = "home-wg",
+            tunnelName = "home",
             wgConfigOriginal = CONF,
         )
     }
@@ -186,13 +186,15 @@ class TunnelDetailUiTest {
     }
 
     @Test
-    fun `the tunnel name sits with the transport, not next to the profile name`() {
-        // Beneath "Profile name" the two read as duplicates -- wg-tun has two names where the
-        // official app has one.
+    fun `there is only one name on screen`() {
+        // The interface name is derived from the profile name, so showing it separately would be
+        // a second copy of the same thing.
         show()
 
-        compose.onNodeWithText("Tunnel name").assertExists()
-        compose.onNodeWithText("home-wg").assertExists()
+        compose.onNodeWithText("Tunnel name").assertDoesNotExist()
+        compose.onNodeWithText("Name").assertExists()
+        // Twice, and both are the profile name: the app bar title and the Interface card's field.
+        compose.onAllNodesWithText("home").assertCountEquals(2)
     }
 
     // -- the configuration as text --------------------------------------------------------

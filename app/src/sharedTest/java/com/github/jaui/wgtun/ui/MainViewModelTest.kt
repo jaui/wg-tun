@@ -87,17 +87,13 @@ class MainViewModelTest {
      * adopts this dispatcher's scheduler, so `advanceUntilIdle()` still drives the database work.
      */
     @Before
-    fun installTestMainDispatcher() {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
-    }
-
-    @After
-    fun removeTestMainDispatcher() {
-        Dispatchers.resetMain()
-    }
-
-    @Before
     fun setUp() {
+        // One @Before, because JUnit does not order them: installing the Main dispatcher has to
+        // happen before anything can launch on it.
+        val dispatcher = UnconfinedTestDispatcher()
+        Dispatchers.setMain(dispatcher)
+        modelScope = CoroutineScope(SupervisorJob() + dispatcher)
+
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         db = Room.inMemoryDatabaseBuilder(context, WgTunDatabase::class.java).build()
         store = PreferenceDataStoreFactory.create(scope = storeScope) {
@@ -107,13 +103,33 @@ class MainViewModelTest {
         savedState = SavedStateHandle()
     }
 
+    /**
+     * Order matters, which is why this is one method and not three.
+     *
+     * `viewModelScope` runs on `Dispatchers.Main`, and the ViewModel is never cleared here — so
+     * a coroutine still waiting on Room can resume after the test body has finished. Resetting
+     * the Main dispatcher while that is in flight throws "Dispatchers.Main is used concurrently
+     * with setting it", and it surfaces in whichever test happens to run next.
+     */
     @After
     fun tearDown() {
-        db.close()
+        modelScope.cancel()
         storeScope.cancel()
+        db.close()
+        Dispatchers.resetMain()
     }
 
-    private fun model() = MainViewModel(repository, savedState)
+    /**
+     * The scope every ViewModel under test runs on, cancelled in [tearDown].
+     *
+     * Built in [setUp] rather than as a field: field initialisers run before `@Before`, so a
+     * scope wired to `Dispatchers.Main` there would capture whatever was installed *before*
+     * `setMain`. Sharing the one test dispatcher keeps the ViewModel's coroutines on the same
+     * scheduler `runTest` drives.
+     */
+    private lateinit var modelScope: CoroutineScope
+
+    private fun model() = MainViewModel(repository, savedState, modelScope)
 
     /**
      * Waits for a fire-and-forget write to become observable.
@@ -355,11 +371,13 @@ class MainViewModelTest {
 
         vm.openEditor(id)
         await(vm.screen) { it is Screen.Editor }
-        vm.updateEditorForm(vm.editorForm.value!!.copy(tunnelName = "renamed"))
+        vm.updateEditorForm(vm.editorForm.value!!.copy(name = "renamed"))
         vm.saveEditor()
 
-        assertEquals("renamed", await(repository.profiles) { it.single().tunnelName == "renamed" }
-            .single().tunnelName)
+        val saved = await(repository.profiles) { it.single().name == "renamed" }.single()
+        assertEquals("renamed", saved.name)
+        // The interface name follows the profile name; there is nothing else to keep in step.
+        assertEquals("renamed", saved.tunnelName)
         assertEquals(Screen.Detail(id), await(vm.screen) { it is Screen.Detail })
     }
 
@@ -395,7 +413,6 @@ class MainViewModelTest {
         vm.updateEditorForm(
             vm.editorForm.value!!.copy(
                 name = "Zuhause",
-                tunnelName = "zuhause",
                 serverUrl = "wss://new.example:8443",
                 pathPrefix = "s3cr3t",
                 localBind = "0.0.0.0",
@@ -417,7 +434,7 @@ class MainViewModelTest {
         await(vm.screen) { it is Screen.Detail }
 
         val saved = await(repository.profiles) { it.single().name == "Zuhause" }.single()
-        assertEquals("zuhause", saved.tunnelName)
+        assertEquals("Zuhause", saved.tunnelName)
         assertEquals("wss://new.example:8443", saved.serverUrl)
         assertEquals("s3cr3t", saved.pathPrefix)
         assertEquals("0.0.0.0", saved.localBind)

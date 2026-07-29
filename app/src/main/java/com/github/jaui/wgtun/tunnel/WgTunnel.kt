@@ -28,19 +28,15 @@ class WgTunnel(private val tunnelName: String = DEFAULT_NAME) : Tunnel {
             c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c in "_=+.-"
 
         /**
-         * Strips whatever WireGuard will not accept, leaving an empty string empty.
+         * Derives an acceptable interface name from an arbitrary string.
          *
-         * What a text field needs. [sanitiseName]'s fallback to [DEFAULT_NAME] is right for an
-         * import — a file has to end up called *something* — and wrong under a cursor: clearing
-         * the field to type a new name made it snap back to "wgtun", so the name the user then
-         * typed landed after it.
+         * This is how every tunnel gets its name: the user types a profile name and this turns it
+         * into something `[a-zA-Z0-9_=+.-]{1,15}` accepts. There is no second name to keep in
+         * step, which is the point — two name fields next to each other were only ever read as
+         * duplicates of one another.
          */
-        fun filterName(raw: String): String =
-            raw.filter(::isNameChar).take(Tunnel.NAME_MAX_LENGTH)
-
-        /** Trims and sanitises an arbitrary string into something WireGuard accepts. */
         fun sanitiseName(raw: String): String =
-            filterName(raw).ifEmpty { DEFAULT_NAME }
+            raw.filter(::isNameChar).take(Tunnel.NAME_MAX_LENGTH).ifEmpty { DEFAULT_NAME }
     }
 
     private val _state = MutableStateFlow(Tunnel.State.DOWN)

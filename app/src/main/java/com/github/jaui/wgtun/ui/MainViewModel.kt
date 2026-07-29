@@ -14,6 +14,7 @@ import com.github.jaui.wgtun.data.ImportedTunnel
 import com.github.jaui.wgtun.data.Profile
 import com.github.jaui.wgtun.data.ProfileRepository
 import com.github.jaui.wgtun.data.WgConfigForm
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -39,7 +40,19 @@ import java.io.InputStream
 internal class MainViewModel(
     private val repository: ProfileRepository,
     private val savedState: SavedStateHandle,
+    /**
+     * Overridable so a test can cancel it.
+     *
+     * `viewModelScope` runs on `Dispatchers.Main` and is only cancelled when the framework clears
+     * the ViewModel, which a unit test cannot do — `clear()` is internal. A coroutine still
+     * waiting on Room would then resume after the test finished, and resetting the Main
+     * dispatcher underneath it throws in whichever test happened to run next. The same seam
+     * `TunnelOrchestrator` and `ProfileRepository` already use.
+     */
+    injectedScope: CoroutineScope? = null,
 ) : ViewModel() {
+
+    private val scope: CoroutineScope = injectedScope ?: viewModelScope
 
     // -- navigation ---------------------------------------------------------------------
 
@@ -48,7 +61,7 @@ internal class MainViewModel(
 
     val screen: StateFlow<Screen> = backStack
         .map { Screen.of(it.last()) }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, Screen.List)
+        .stateIn(scope, SharingStarted.Eagerly, Screen.List)
 
     fun navigateTo(destination: Screen) {
         // Never twice in a row: a double tap on a list row would otherwise need two backs.
@@ -84,16 +97,16 @@ internal class MainViewModel(
     // places that are not composables, where "empty because nobody is collecting" would be a bug
     // that only appears under some navigation orders.
     val profiles: StateFlow<List<Profile>> = repository.profiles
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     val activeProfileId: StateFlow<Long?> = repository.activeProfileId
-        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+        .stateIn(scope, SharingStarted.Eagerly, null)
 
     /** For composition, which is already subscribed to [profiles]. */
     fun profile(id: Long): Profile? = profiles.value.firstOrNull { it.id == id }
 
     init {
-        viewModelScope.launch {
+        scope.launch {
             repository.migrateLegacySettingsIfNeeded()
             // The list is allowed to be empty -- an empty state is a better first impression than
             // a "Default" profile nobody asked for -- but the legacy migration must still run.
@@ -126,7 +139,7 @@ internal class MainViewModel(
     }
 
     fun delete(ids: Set<Long>) {
-        viewModelScope.launch {
+        scope.launch {
             ids.mapNotNull { repository.byId(it) }.forEach { repository.delete(it) }
             clearSelection()
         }
@@ -158,7 +171,7 @@ internal class MainViewModel(
      * edit gets written back over a fresh one.
      */
     fun openEditor(id: Long) {
-        viewModelScope.launch {
+        scope.launch {
             savedState[KEY_EDITOR_FORM] = if (id == Screen.NEW_PROFILE_ID) {
                 newForm()
             } else {
@@ -175,7 +188,7 @@ internal class MainViewModel(
     /** Persists what the editor holds, then — and only then — lands on its detail view. */
     fun saveEditor() {
         val form = editorForm.value ?: return
-        viewModelScope.launch {
+        scope.launch {
             val id = repository.save(form.toProfile())
             savedState[KEY_EDITOR_FORM] = null
             replaceWith(Screen.Detail(id))
@@ -208,7 +221,7 @@ internal class MainViewModel(
 
     val selection: StateFlow<Set<Long>> = selectionState
         .map { it.toSet() }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+        .stateIn(scope, SharingStarted.Eagerly, emptySet())
 
     fun toggleSelection(id: Long) {
         val next = selection.value.let { if (id in it) it - id else it + id }
@@ -251,7 +264,7 @@ internal class MainViewModel(
 
     private fun importText(read: () -> ImportResult) {
         _importError.value = null
-        viewModelScope.launch {
+        scope.launch {
             runCatching(read)
                 .onSuccess { result ->
                     if (result.usable.isNotEmpty()) saveAll(result.usable)
@@ -297,3 +310,4 @@ internal class MainViewModel(
         }
     }
 }
+

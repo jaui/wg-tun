@@ -38,7 +38,8 @@ class ConfigExporterTest {
             pathPrefix = "s3cr3t",
             tlsVerify = true,
             mtu = 1420,
-            tunnelName = "home",
+            // Derived from the name, so an export round-trips to exactly this.
+            tunnelName = "Zuhause",
             wgConfigOriginal = CONF,
         )
 
@@ -110,7 +111,13 @@ class ConfigExporterTest {
 
     @Test
     fun `a transport-only profile exports as the block alone and comes back as one`() {
-        val relay = Profile(name = "relay", serverUrl = "wss://relay.example.net:443")
+        // tunnelName spelled out because it is derived from the name on every write, and a
+        // hand-built Profile is the one place the two can be made to disagree.
+        val relay = Profile(
+            name = "relay",
+            tunnelName = "relay",
+            serverUrl = "wss://relay.example.net:443",
+        )
 
         val exported = ConfigExporter.toConfText(relay)
         val imported = ConfigImporter.import(
