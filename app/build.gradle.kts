@@ -41,8 +41,8 @@ android {
         applicationId = "com.github.jaui.wgtun"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 10
-        versionName = "0.7.0"
+        versionCode = 11
+        versionName = "0.7.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // Upstream wstunnel only publishes an android_arm64 build, and this is the only ABI
@@ -258,3 +258,4 @@ dependencies {
     // Supplies the empty activity that createComposeRule() hosts the composable in.
     debugImplementation(libs.androidx.compose.ui.test.manifest)
 }
+
