@@ -54,7 +54,7 @@ thing:
 | Screen | What is on it |
 |---|---|
 | **Tunnel list** | one row per profile, name and switch; long-press for multi-select (delete, export); **+** opens the add sheet; overflow has *Export all*, *Log*, *Settings* |
-| **Detail** | read-only cards: *Interface*, ***wstunnel***, one per *Peer*; overflow shows the QR code, exports, or deletes |
+| **Detail** | read-only cards: *Interface*, ***wstunnel***, one per *Peer* — with live counters while the tunnel is up; overflow shows the QR code, exports, or deletes |
 | **Editor** | the same cards, editable, plus a collapsed *Raw configuration* field |
 | **Log** | wstunnel's output and the app's own notes, with ANSI colours rendered |
 | **Settings** | export all, log, battery optimisation, version |
@@ -64,11 +64,36 @@ it is a third section of the configuration. And the running row shows *what* the
 (`Connecting…`, `Transport up`, `Transport lost, reconnecting…`), because wg-tun has states
 between off and on that belong where the user is looking rather than only in the log.
 
+### Is it actually working?
+
+An interface can be "up" and carrying nothing, and that is not a hypothetical — a split-tunnel
+config routes only the home network, so the public IP stays the carrier's and every page still
+loads. The *Peer* card answers it directly while the tunnel runs:
+
+```
+Latest handshake    20 seconds ago
+Transfer            ↓ 4.0 MiB   ↑ 812 KiB
+```
+
+WireGuard rekeys about every two minutes, so a handshake older than three minutes is shown in
+amber: nothing is getting through, whatever the interface claims. `never` means nothing ever did.
+
+Counters come from `Backend.getStatistics`, polled every two seconds by `TunnelService` — not by
+`TunnelOrchestrator`, where a `delay` loop on the injected scope would keep `advanceUntilIdle()`
+from ever finishing and hang every test of the state machine.
+
 ### Profiles
 
 Each profile carries its own transport settings and WireGuard config, plus a **Route through
-wstunnel** switch — off runs WireGuard straight at its original endpoint with nothing rewritten,
-which is the same tunnel without the transport underneath.
+wstunnel** switch.
+
+**Off, the app is the official WireGuard app.** The config is used exactly as written — no
+endpoint rewrite, no forced MTU, no excluded package, and wstunnel is never started. The detail
+and editor screens drop their wstunnel cards entirely, keeping one line in *Interface* to say so.
+Multi-peer configs are accepted, because the one-peer rule is a wstunnel constraint (the forwarder
+points a single endpoint at the local listener), not a WireGuard one. Importing a multi-peer
+config therefore produces a direct profile rather than an error, and the switch is locked off for
+it with the reason given.
 
 **Only one profile can be active at a time.** That is not a policy choice: `GoBackend` tears down
 a running tunnel before bringing up another, and Android permits a single `VpnService`. The
@@ -94,7 +119,8 @@ failing the import, and names are trimmed to WireGuard's rules (15 characters fr
 | `PersistentKeepalive` | 25 | holds the UDP session open through the tunnel |
 
 The imported text is stored verbatim and the tunnelled variant derived on each start, so "direct
-or through the tunnel" stays a switch rather than a destructive import.
+or through the tunnel" stays a switch rather than a destructive import. **None of the above
+happens with the switch off** — the config goes to `GoBackend` exactly as it came in.
 
 From the original `Endpoint`, **only the host** is used, and only to pre-fill an empty server
 field as `wss://<host>:443`. Two things are deliberately *not* derived from it:
@@ -105,7 +131,8 @@ field as `wss://<host>:443`. Two things are deliberately *not* derived from it:
   its point of view the forwarding target is its own loopback. Taking the public address from the
   config would produce a setting that looks right and never works.
 
-Multi-peer configs are rejected: only one endpoint can be pointed at the local listener.
+Multi-peer configs cannot be tunnelled — only one endpoint can be pointed at the local listener —
+so they are imported as direct profiles instead of being refused.
 
 ### Export, and the `# [WSTunnel]` block
 
@@ -264,7 +291,7 @@ and `x86_64` would require cross-compiling wstunnel from its Rust sources.
 .\gradlew.bat :app:connectedDebugAndroidTest  # the same UI tests, plus device-only ones
 ```
 
-Roughly 200 JVM tests and 38 instrumented. The Compose UI tests live in `app/src/sharedTest/java`
+Roughly 220 JVM tests and 38 instrumented. The Compose UI tests live in `app/src/sharedTest/java`
 and are compiled into **both** variants, so one body of tests covers the fast JVM loop and the
 real runtime. With AGP 9 the shared directory has to be wired up via
 `sourceSets[...].kotlin.srcDir` — hanging it off `.java` is accepted silently but the tests then
@@ -382,6 +409,8 @@ re-measured rather than argued about.
 | `tunnel/WstunnelProcess.kt` | child process, output pump, ready marker, orphan cleanup |
 | `tunnel/WgConfigTransformer.kt` | the rewrite table above |
 | `tunnel/TunnelOrchestrator.kt` | the state machine, with no Android in it |
+| `tunnel/PeerStatistics.kt` | the counters, flattened away from the backend's own types |
+| `ui/StatisticsFormat.kt` | binary units and handshake ages, testable without a screen |
 | `service/TunnelService.kt` | intents, foreground service, notification |
 | `service/TunnelTileService.kt` | quick-settings tile |
 | `ui/MainViewModel.kt` | navigation stack, selection, imports — all through `SavedStateHandle` |

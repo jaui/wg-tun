@@ -24,6 +24,14 @@ data class ImportedTunnel(
     val problem: String?,
     /** The wstunnel block this file carried, or null if it came from somewhere that writes none. */
     val wstunnel: WsTunnelSettings? = null,
+    val peerCount: Int = 1,
+    /**
+     * Whether this config can be routed through wstunnel at all.
+     *
+     * False for a multi-peer config: the forwarder points a single endpoint at the local
+     * listener. Such a profile is imported as a direct one rather than refused.
+     */
+    val tunnellable: Boolean = true,
 ) {
     val isUsable: Boolean get() = problem == null
     val wasRenamed: Boolean get() = name != sourceName
@@ -47,6 +55,10 @@ data class ImportedTunnel(
         val merged = base.copy(
             wgConfigOriginal = originalText,
             tunnelName = name,
+            // A config wstunnel cannot carry lands as a direct profile. Safe against the block
+            // overriding it back: `TunnelEnabled` is only written out when it is false, so
+            // applyTo below can turn tunnelling off but never on.
+            tunnelEnabled = base.tunnelEnabled && tunnellable,
             // A profile still called "Default" is almost certainly unnamed rather than
             // deliberately named, so the imported tunnel gets to name it.
             name = if (base.name.isBlank() || base.name == Profile().name) name else base.name,
@@ -182,10 +194,14 @@ object ConfigImporter {
                 else -> "could not be read (${e?.message ?: "unknown error"})"
             }
             config!!.peers.isEmpty() -> "has no [Peer] section"
-            config.peers.size > 1 ->
-                "has ${config.peers.size} peers; only one endpoint can point at the local listener"
             else -> null
         }
+
+        // A multi-peer config is perfectly valid WireGuard; it just cannot be routed through
+        // wstunnel, because the forwarder points one endpoint at the local listener. So it comes
+        // in as a direct profile rather than being rejected -- refusing it outright would make
+        // this app worse than the official one at a case that app handles fine.
+        val tunnellable = (config?.peers?.size ?: 0) <= 1
 
         return ImportedTunnel(
             name = name,
@@ -198,6 +214,8 @@ object ConfigImporter {
             endpointHost = config?.peers?.firstOrNull()?.endpoint?.orElse(null)?.host,
             problem = problem,
             wstunnel = wstunnel,
+            peerCount = config?.peers?.size ?: 0,
+            tunnellable = tunnellable,
         )
     }
 

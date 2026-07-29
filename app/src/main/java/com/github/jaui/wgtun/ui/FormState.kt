@@ -109,10 +109,18 @@ internal data class FormState(
      */
     fun applyImported(tunnel: ImportedTunnel): FormState = from(tunnel.toProfile(toProfile()))
 
-    /** Everything [Profile.validationError] complains about, plus the WireGuard half. */
+    /**
+     * Everything [Profile.validationError] complains about, plus the WireGuard half.
+     *
+     * The WireGuard half is checked against [tunnelEnabled], because the one-peer rule is a
+     * wstunnel constraint rather than a WireGuard one — see [WgConfigForm.validationError].
+     */
     fun validationError(): String? =
         toProfile().validationError()
-            ?: (if (wgFormEdited) wgForm?.validationError() else null)
+            ?: (if (wgFormEdited) wgForm?.validationError(tunnelled = tunnelEnabled) else null)
+
+    /** Whether routing through wstunnel is even possible, given how many peers there are. */
+    val canTunnel: Boolean get() = (wgForm?.configuredPeers ?: 1) <= 1
 
     companion object {
         private const val serialVersionUID = 1L

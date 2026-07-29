@@ -32,6 +32,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.github.jaui.wgtun.data.Profile
 import com.github.jaui.wgtun.data.WgConfigForm
+import com.github.jaui.wgtun.tunnel.PeerStatistics
 import com.github.jaui.wgtun.tunnel.TunnelState
 import com.github.jaui.wgtun.ui.InterfaceDetailCard
 import com.github.jaui.wgtun.ui.PeerDetailCard
@@ -55,6 +56,7 @@ internal fun TunnelDetailScreen(
     profile: Profile,
     isActive: Boolean,
     state: TunnelState,
+    statistics: List<PeerStatistics> = emptyList(),
     onBack: () -> Unit,
     onEdit: () -> Unit,
     onSetTunnelState: (Boolean) -> Unit,
@@ -128,16 +130,24 @@ internal fun TunnelDetailScreen(
                 name = profile.name,
                 form = wgForm,
                 tunnelName = profile.tunnelName,
+                tunnelled = profile.tunnelEnabled,
                 checked = isActive,
                 onCheckedChange = onSetTunnelState,
                 switchEnabled = !state.isBusy,
                 switchTag = tagTunnelSwitch(profile.id),
             )
 
-            WsTunnelDetailCard(profile)
+            // Left out entirely for a direct profile: nothing on this card would be in play, and
+            // the screen is meant to be the official app's for a profile that behaves like it.
+            if (profile.tunnelEnabled) WsTunnelDetailCard(profile)
 
             wgForm?.peers?.filter { it.publicKey.isNotBlank() }?.forEach { peer ->
-                PeerDetailCard(peer)
+                // Matched by public key rather than by position: the backend reports peers in
+                // whatever order it happens to hold them, which is not the config's.
+                PeerDetailCard(
+                    peer = peer,
+                    statistics = statistics.firstOrNull { it.publicKey == peer.publicKey },
+                )
             }
 
             if (!profile.managesWireGuard) {

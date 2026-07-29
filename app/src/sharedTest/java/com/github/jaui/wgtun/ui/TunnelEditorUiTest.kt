@@ -38,6 +38,7 @@ class TunnelEditorUiTest {
     private companion object {
         const val PRIVATE_KEY = "iCFgKn0uJqTMlbCkFPoBSK21QpUEbLm/6NgNjWMLXVM="
         const val PUBLIC_KEY = "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg="
+        const val SECOND_KEY = "Sd3W1cM3xbCd7WQZaCcAj4t5g6BAsBH1lHNSKcnLKAg="
 
         /** Deliberately carries a comment and an unusual field order, to have something to lose. */
         val CONF = """
@@ -209,6 +210,65 @@ class TunnelEditorUiTest {
         compose.onNodeWithText("New tunnel").assertIsDisplayed()
         compose.onNodeWithContentDescription("Discard").performClick()
         assertTrue(cancelled)
+    }
+
+    // -- direct mode --------------------------------------------------------------------
+
+    @Test
+    fun `turning the transport off collapses its settings away`() {
+        // With the transport off the editor should present the same surface as the official
+        // WireGuard app -- not that app plus a dozen irrelevant fields.
+        show()
+        compose.onNodeWithTag(TAG_SERVER_URL).assertExists()
+
+        compose.onNodeWithTag(TAG_TUNNEL_ENABLED).performScrollTo().performClick()
+
+        compose.onNodeWithTag(TAG_SERVER_URL).assertDoesNotExist()
+        compose.onNodeWithTag(TAG_PATH_PREFIX).assertDoesNotExist()
+        compose.onNodeWithTag(TAG_LOCAL_PORT).assertDoesNotExist()
+        // The switch itself stays, or there would be no way back.
+        compose.onNodeWithTag(TAG_TUNNEL_ENABLED).assertExists()
+    }
+
+    @Test
+    fun `a direct profile saves without a server url`() {
+        // Required only while the transport is on -- otherwise there is nothing to connect to.
+        show(FormState.from(PROFILE.copy(serverUrl = "", tunnelEnabled = false)))
+
+        compose.onNodeWithTag(TAG_SAVE).performClick()
+
+        assertEquals(false, saved!!.tunnelEnabled)
+    }
+
+    @Test
+    fun `a direct profile accepts more than one peer`() {
+        val twoPeers = PROFILE.copy(
+            tunnelEnabled = false,
+            wgConfigOriginal = CONF + "\n\n[Peer]\nPublicKey = $SECOND_KEY\nAllowedIPs = 10.0.0.0/8",
+        )
+        show(FormState.from(twoPeers))
+
+        compose.onNodeWithTag(TAG_SAVE).performClick()
+
+        assertEquals(2, saved!!.wgForm!!.configuredPeers)
+    }
+
+    @Test
+    fun `the transport cannot be turned on for a multi peer config`() {
+        // WgConfigTransformer would refuse it at start time; refusing it here says why, at the
+        // moment the user could still do something about it.
+        val twoPeers = PROFILE.copy(
+            tunnelEnabled = false,
+            wgConfigOriginal = CONF + "\n\n[Peer]\nPublicKey = $SECOND_KEY\nAllowedIPs = 10.0.0.0/8",
+        )
+        show(FormState.from(twoPeers))
+
+        compose.onNodeWithTag(TAG_TUNNEL_ENABLED).performScrollTo().performClick()
+
+        assertEquals(false, current().tunnelEnabled)
+        compose.onNodeWithText(
+            "Not possible with 2 peers", substring = true,
+        ).assertExists()
     }
 
     @Test

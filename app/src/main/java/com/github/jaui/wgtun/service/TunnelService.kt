@@ -14,6 +14,7 @@ import android.util.Log
 import com.github.jaui.wgtun.MainActivity
 import com.github.jaui.wgtun.R
 import com.github.jaui.wgtun.data.ProfileRepository
+import com.github.jaui.wgtun.tunnel.PeerStatistics
 import com.github.jaui.wgtun.tunnel.TunnelOrchestrator
 import com.github.jaui.wgtun.tunnel.TunnelState
 import com.github.jaui.wgtun.tunnel.WstunnelProcess
@@ -22,6 +23,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -64,6 +66,16 @@ class TunnelService : Service() {
 
         private val _activeProfileName = MutableStateFlow<String?>(null)
         val activeProfileName: StateFlow<String?> = _activeProfileName.asStateFlow()
+
+        private val _statistics = MutableStateFlow<List<PeerStatistics>>(emptyList())
+
+        /**
+         * Per-peer counters while the tunnel is up, empty otherwise.
+         *
+         * Unlike [state] and [lastError] this is *not* meant to outlive the service: counters
+         * from a tunnel that is no longer running would be worse than none at all.
+         */
+        val statistics: StateFlow<List<PeerStatistics>> = _statistics.asStateFlow()
 
         fun start(context: Context) = send(context, ACTION_START, foreground = true)
         fun stop(context: Context) = send(context, ACTION_STOP, foreground = false)
@@ -140,6 +152,34 @@ class TunnelService : Service() {
         }
         scope.launch { orchestrator.lastError.collect { _lastError.value = it } }
         scope.launch { orchestrator.activeProfileName.collect { _activeProfileName.value = it } }
+        pollStatistics()
+    }
+
+    /**
+     * Refreshes the peer counters while the tunnel is up.
+     *
+     * Lives here rather than in the orchestrator for two reasons. A `delay` loop on the
+     * orchestrator's injected scope would keep `advanceUntilIdle()` from ever finishing, hanging
+     * every test of the state machine. And a refresh timer is a display concern — the orchestrator
+     * owns sequencing, not how often somebody wants to look at the result.
+     *
+     * Runs whether or not the detail screen is open. A UAPI read over a local socket every two
+     * seconds costs far less than knowing whether anybody is watching would.
+     */
+    private fun pollStatistics() {
+        scope.launch {
+            while (true) {
+                _statistics.value =
+                    if (orchestrator.state.value == TunnelState.WG_UP ||
+                        orchestrator.state.value == TunnelState.DEGRADED
+                    ) {
+                        orchestrator.currentStatistics()
+                    } else {
+                        emptyList()
+                    }
+                delay(TunnelOrchestrator.STATISTICS_INTERVAL_MS)
+            }
+        }
     }
 
     private fun stopForegroundAndSelf(keepNotification: Boolean = false) {
@@ -155,6 +195,9 @@ class TunnelService : Service() {
         // reap it, and cancelling the scope below would abandon a suspended teardown.
         runBlocking { orchestrator.shutdown() }
         _state.value = orchestrator.state.value
+        // Explicitly, not via the mirror: cancelling the scope below can outrun the collector,
+        // and stale counters for a tunnel that is gone read as a running one.
+        _statistics.value = emptyList()
         scope.cancel()
         super.onDestroy()
     }
@@ -163,6 +206,7 @@ class TunnelService : Service() {
         // Swiping the app away must not leave the tunnel running invisibly.
         runBlocking { orchestrator.shutdown() }
         _state.value = TunnelState.IDLE
+        _statistics.value = emptyList()
         stopSelf()
         super.onTaskRemoved(rootIntent)
     }

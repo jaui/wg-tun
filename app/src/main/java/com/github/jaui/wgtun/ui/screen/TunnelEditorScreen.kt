@@ -117,12 +117,17 @@ internal fun TunnelEditorScreen(
                 AddPeerButton(
                     onClick = { onChange(form.withWgForm(wg.copy(peers = wg.peers + WgPeerForm()))) },
                 )
-                Text(
-                    "Only one peer can be routed through wstunnel — its endpoint is what gets " +
-                        "pointed at the local listener.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.outline,
-                )
+                // Only worth saying while it is actually a constraint. A direct profile takes as
+                // many peers as WireGuard does, and telling it otherwise would be wrong.
+                if (form.tunnelEnabled) {
+                    Text(
+                        "Only one peer can be routed through wstunnel — its endpoint is what " +
+                            "gets pointed at the local listener. Turn the transport off to use " +
+                            "more.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline,
+                    )
+                }
             }
 
             RawConfigCard(form = form, onChange = onChange)

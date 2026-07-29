@@ -10,6 +10,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.jaui.wgtun.data.Profile
+import com.github.jaui.wgtun.tunnel.PeerStatistics
 import com.github.jaui.wgtun.tunnel.TunnelState
 import com.github.jaui.wgtun.ui.screen.TunnelDetailScreen
 import org.junit.Assert.assertEquals
@@ -65,12 +66,17 @@ class TunnelDetailUiTest {
     private var qrRequested = false
     private var deleted = false
 
-    private fun show(profile: Profile = PROFILE, state: TunnelState = TunnelState.IDLE) {
+    private fun show(
+        profile: Profile = PROFILE,
+        state: TunnelState = TunnelState.IDLE,
+        statistics: List<PeerStatistics> = emptyList(),
+    ) {
         compose.setContent {
             TunnelDetailScreen(
                 profile = profile,
                 isActive = state.isActive,
                 state = state,
+                statistics = statistics,
                 onBack = {},
                 onEdit = { edited = true },
                 onSetTunnelState = {},
@@ -121,7 +127,6 @@ class TunnelDetailUiTest {
     fun `the wstunnel card is a section of its own`() {
         show()
 
-        compose.onNodeWithText("wstunnel").assertExists()
         compose.onNodeWithText("wss://vpn.example.net:443").assertExists()
         // Twice by default: the local listener and the forwarding target are both loopback, and
         // showing them separately is the point -- they are independent settings that happen to
@@ -163,13 +168,95 @@ class TunnelDetailUiTest {
     }
 
     @Test
-    fun `a disabled tunnel says it bypasses wstunnel`() {
+    fun `a direct profile drops the wstunnel card entirely`() {
+        // With the transport off it should read as the official WireGuard app's detail view --
+        // a card of settings that are not in play would be the biggest thing on the screen and
+        // change nothing.
         show(PROFILE.copy(tunnelEnabled = false))
 
-        compose.onNodeWithText(
-            "Disabled — WireGuard connects straight to its original endpoint and wstunnel is " +
-                "not started.",
-        ).assertExists()
+        compose.onNodeWithText("wss://vpn.example.net:443").assertDoesNotExist()
+        compose.onNodeWithText("Local listener").assertDoesNotExist()
+
+        // But the fact itself has to be discoverable somewhere: the Interface card's one line.
+        compose.onNodeWithText("Transport").assertExists()
+        compose.onNodeWithText("direct").assertExists()
+        compose.onAllNodesWithText("wstunnel").assertCountEquals(0)
+    }
+
+    @Test
+    fun `a tunnelled profile names its transport`() {
+        show()
+
+        compose.onNodeWithText("Transport").assertExists()
+        // Twice: the Interface card's one-line summary, and the card's own title.
+        compose.onAllNodesWithText("wstunnel").assertCountEquals(2)
+    }
+
+    // -- live counters ------------------------------------------------------------------
+
+    @Test
+    fun `an idle profile shows no counters at all`() {
+        // Stale numbers from a tunnel that is not running would read as a running one.
+        show()
+
+        compose.onNodeWithTag(TAG_PEER_HANDSHAKE).assertDoesNotExist()
+        compose.onNodeWithTag(TAG_PEER_TRANSFER).assertDoesNotExist()
+    }
+
+    @Test
+    fun `a running tunnel shows the handshake and the transfer`() {
+        // The single question the detail screen exists to answer on a live tunnel: an interface
+        // can be up and carrying nothing, and only the handshake time tells the two apart.
+        show(
+            state = TunnelState.WG_UP,
+            statistics = listOf(
+                PeerStatistics(
+                    publicKey = PUBLIC_KEY,
+                    rxBytes = 4L * 1024 * 1024,
+                    txBytes = 812 * 1024,
+                    latestHandshakeEpochMillis = System.currentTimeMillis() - 20_000,
+                )
+            ),
+        )
+
+        compose.onNodeWithTag(TAG_PEER_HANDSHAKE).assertExists()
+        compose.onNodeWithText("20 seconds ago").assertExists()
+        compose.onNodeWithText("↓ 4.0 MiB   ↑ 812 KiB").assertExists()
+    }
+
+    @Test
+    fun `a peer that never handshaked says so plainly`() {
+        show(
+            state = TunnelState.WG_UP,
+            statistics = listOf(
+                PeerStatistics(
+                    publicKey = PUBLIC_KEY,
+                    rxBytes = 0,
+                    txBytes = 148,
+                    latestHandshakeEpochMillis = 0,
+                )
+            ),
+        )
+
+        compose.onNodeWithText("never — nothing is getting through to this peer").assertExists()
+    }
+
+    @Test
+    fun `counters for a peer that is not in this config are ignored`() {
+        // Matched by public key, because the backend reports peers in its own order.
+        show(
+            state = TunnelState.WG_UP,
+            statistics = listOf(
+                PeerStatistics(
+                    publicKey = "Sd3W1cM3xbCd7WQZaCcAj4t5g6BAsBH1lHNSKcnLKAg=",
+                    rxBytes = 999,
+                    txBytes = 999,
+                    latestHandshakeEpochMillis = System.currentTimeMillis(),
+                )
+            ),
+        )
+
+        compose.onNodeWithTag(TAG_PEER_HANDSHAKE).assertDoesNotExist()
     }
 
     @Test

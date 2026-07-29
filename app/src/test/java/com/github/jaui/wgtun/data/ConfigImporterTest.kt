@@ -129,13 +129,27 @@ class ConfigImporterTest {
     }
 
     @Test
-    fun `a multi peer config is flagged rather than silently accepted`() {
+    fun `a multi peer config is imported as a direct profile rather than refused`() {
+        // It is perfectly valid WireGuard; it just cannot be routed through wstunnel, because the
+        // forwarder points a single endpoint at the local listener. Rejecting it outright would
+        // make this app worse than the official one at a case that app handles fine.
         val twoPeers = conf() + "\n\n[Peer]\nPublicKey = $PUBLIC_KEY\nAllowedIPs = 10.0.0.0/8\n"
         val result = import(zipOf("multi.conf" to twoPeers))
 
         val tunnel = result.tunnels.single()
-        assertFalse(tunnel.isUsable)
-        assertTrue(tunnel.problem!!.contains("2 peers"))
+        assertTrue(tunnel.isUsable)
+        assertNull(tunnel.problem)
+        assertEquals(2, tunnel.peerCount)
+        assertFalse(tunnel.tunnellable)
+        assertFalse(tunnel.toProfile().tunnelEnabled)
+    }
+
+    @Test
+    fun `a single peer config stays tunnellable`() {
+        val tunnel = import(zipOf("home.conf" to conf())).usable.single()
+
+        assertTrue(tunnel.tunnellable)
+        assertTrue(tunnel.toProfile().tunnelEnabled)
     }
 
     @Test

@@ -41,6 +41,14 @@ interface Transport {
 interface WireGuard {
     suspend fun up(profile: Profile)
     suspend fun down()
+
+    /**
+     * Per-peer counters and handshake times, or empty when nothing is up.
+     *
+     * Must not throw: this is polled on a timer, and a tunnel going down mid-poll is the normal
+     * case rather than an error worth propagating into the state machine.
+     */
+    suspend fun statistics(): List<PeerStatistics> = emptyList()
 }
 
 /** A failure whose message is meant for the user rather than for a log. */
@@ -73,6 +81,16 @@ class TunnelOrchestrator(
         /** Process-level restart backoff, doubling from the first up to the cap. */
         const val BACKOFF_START_MS = 2_000L
         const val BACKOFF_MAX_MS = 60_000L
+
+        /**
+         * How often the peer counters are refreshed while the tunnel is up.
+         *
+         * Two seconds is a compromise: WireGuard rekeys about every two minutes, so a slower poll
+         * would show a handshake age that is mostly wrong, and a faster one buys nothing a human
+         * can read. The call itself is a UAPI read over a local socket, which costs far less than
+         * the tunnel it is measuring.
+         */
+        const val STATISTICS_INTERVAL_MS = 2_000L
     }
 
     private val _state = MutableStateFlow(TunnelState.IDLE)
@@ -83,6 +101,18 @@ class TunnelOrchestrator(
 
     private val _activeProfileName = MutableStateFlow<String?>(null)
     val activeProfileName: StateFlow<String?> = _activeProfileName.asStateFlow()
+
+    /**
+     * Per-peer counters right now, or empty when WireGuard is not up.
+     *
+     * A query rather than a flow, and polled by [TunnelService] rather than here. A `delay` loop
+     * on the injected scope would never let `advanceUntilIdle()` finish, so every test of the
+     * state machine would hang — and a refresh timer is a display concern anyway, not part of
+     * the sequencing this class exists to own.
+     */
+    suspend fun currentStatistics(): List<PeerStatistics> =
+        if (wireGuardUp) runCatching { wireGuard.statistics() }.getOrDefault(emptyList())
+        else emptyList()
 
     /**
      * Invoked once the tunnel has come all the way down, with whether it ended in failure.

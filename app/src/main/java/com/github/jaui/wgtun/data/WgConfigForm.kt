@@ -93,14 +93,24 @@ data class WgConfigForm(
             .toWgQuickString()
     }
 
-    /** A human-readable reason this cannot be serialised, or null. */
-    fun validationError(): String? = when {
+    /** Peers with something in them. An empty card the user added and left blank does not count. */
+    val configuredPeers: Int get() = peers.count { it.publicKey.isNotBlank() }
+
+    /**
+     * A human-readable reason this cannot be serialised, or null.
+     *
+     * @param tunnelled whether the config will be routed through wstunnel. Only then is a single
+     *        peer required: the forwarder points one endpoint at the local listener, so a second
+     *        peer would have nowhere to go. Running direct there is no such constraint, and
+     *        refusing multi-peer configs anyway would make this app strictly worse than the
+     *        official one for a case it handles fine.
+     */
+    fun validationError(tunnelled: Boolean = true): String? = when {
         privateKey.isBlank() -> "The interface needs a private key."
         peers.none { it.publicKey.isNotBlank() } -> "At least one peer needs a public key."
-        // The wstunnel forwarder points a single endpoint at the local listener; a second peer
-        // would have nowhere to go. Same rule the importer applies.
-        peers.count { it.publicKey.isNotBlank() } > 1 ->
-            "Only one peer is supported — its endpoint is what gets pointed at wstunnel."
+        tunnelled && configuredPeers > 1 ->
+            "Only one peer can be routed through wstunnel — its endpoint is what gets pointed at " +
+                "the local listener. Turn \"Route through wstunnel\" off to use all $configuredPeers."
         else -> runCatching { toConfigText() }.exceptionOrNull()?.let { it.message ?: "Invalid." }
     }
 

@@ -61,6 +61,7 @@ internal fun WgTunApp(ensureVpnPermission: ((Boolean) -> Unit) -> Unit = { it(tr
     val state by TunnelService.state.collectAsStateWithLifecycle()
     val lastError by TunnelService.lastError.collectAsStateWithLifecycle()
     val logLines by LogBuffer.snapshot.collectAsStateWithLifecycle()
+    val statistics by TunnelService.statistics.collectAsStateWithLifecycle()
     val importResult by viewModel.importResult.collectAsStateWithLifecycle()
     val importError by viewModel.importError.collectAsStateWithLifecycle()
     val validationError by viewModel.lastValidationError.collectAsStateWithLifecycle()
@@ -194,6 +195,9 @@ internal fun WgTunApp(ensureVpnPermission: ((Boolean) -> Unit) -> Unit = { it(tr
                     profile = profile,
                     isActive = profile.id == activeProfileId && state.isActive,
                     state = state,
+                    // Only for the profile that is actually running -- showing another profile's
+                    // detail view with live counters on it would be a lie.
+                    statistics = if (profile.id == activeProfileId) statistics else emptyList(),
                     onBack = { viewModel.goBack() },
                     onEdit = {
                         editorForm = FormState.from(profile)

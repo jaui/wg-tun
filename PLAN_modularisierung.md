@@ -254,9 +254,8 @@ Aussehen; Screenshot-Tests würden vor allem Wartungsaufwand erzeugen.
       angemessen? Der Nutzen ist gering, der Aufwand für Systemdialoge hoch.
 - [ ] Nach Schritt 1: Abdeckungsziel festlegen, das etwas bedeutet — sinnvollerweise auf die
       reine Logik bezogen, nicht auf die Gesamtzahl.
-- [ ] Peer-Statistiken (übertragene Bytes, letzter Handshake) im Detail-Screen. Braucht
-      `Backend.getStatistics` durch `GoBackendWireGuard` durchgereicht plus einen Poll-Timer;
-      bewusst zurückgestellt, weil der Rest davon nicht abhängt.
+- [x] Peer-Statistiken (übertragene Bytes, letzter Handshake) im Detail-Screen — **erledigt**,
+      siehe Abschnitt 9.
 
 ## 8. Nachtrag zum UI-Umbau
 
@@ -274,3 +273,30 @@ Robolectric mit dem echten Main-Looper hinterlegt. `advanceUntilIdle()` treibt d
 Test-Scheduler, während die zu prüfende Arbeit woanders läuft — und Room und DataStore arbeiten
 ohnehin auf eigenen Threads. Lösung: `Dispatchers.setMain(UnconfinedTestDispatcher())` plus ein
 `await`-Helfer, der über `withContext(Dispatchers.Default)` auf echte Zeit zurückwechselt.
+
+## 9. Peer-Statistiken und der Direktmodus
+
+Beides ausgelöst durch eine Diagnose am echten Gerät, die drei Runden gekostet hat: der Tunnel
+stand, die öffentliche IP änderte sich aber nicht. Die Ursache war ein Split Tunnel — völlig
+korrekt, nur von außen nicht von einem toten Tunnel zu unterscheiden.
+
+**Peer-Statistiken.** `Backend.getStatistics` über `GoBackendWireGuard` in ein flaches
+`PeerStatistics` (Base64-Schlüssel statt `com.wireguard.crypto.Key`), Anzeige in der Peer-Karte.
+Ein Handshake älter als drei Minuten wird bernsteinfarben — WireGuard erneuert etwa alle zwei
+Minuten, alles darüber heißt, dass nichts durchkommt.
+
+> **Abweichung vom ersten Entwurf.** Die Poll-Schleife lag zuerst im `TunnelOrchestrator`. Das war
+> falsch, und zwar hart: eine `delay`-Schleife auf dem injizierten Scope lässt `advanceUntilIdle()`
+> nie fertig werden, und damit hätten alle 19 Zustandsautomat-Tests gehangen. Sie liegt jetzt im
+> `TunnelService`, der Orchestrator bietet nur `currentStatistics()` an. Ein Auffrischtakt ist
+> ohnehin eine Anzeigefrage, keine Frage der Startreihenfolge.
+
+**Direktmodus.** Der `tunnelEnabled`-Schalter gab es schon, aber die App verhielt sich nur zur
+Hälfte danach: `verbatim()` war korrekt, die Oberfläche zeigte trotzdem alle wstunnel-Felder, und
+der Ein-Peer-Zwang galt global. Jetzt gilt er nur für getunnelte Profile — er ist eine
+wstunnel-Bedingung (ein Endpunkt auf einen lokalen Listener), keine von WireGuard. Ein
+Mehr-Peer-Import wird dadurch zu einem Direktprofil statt zu einem Fehler.
+
+**Ein dritter Fehler nebenbei:** `"%.1f".format(…)` nimmt die Standard-Locale und lieferte auf
+einem deutschen Gerät `9,4 MiB` mitten in einer englischen Oberfläche — und der Test dafür wäre je
+nach Rechner durchgelaufen oder nicht. Jetzt `Locale.ROOT`, passend zu dem, was `wg show` druckt.

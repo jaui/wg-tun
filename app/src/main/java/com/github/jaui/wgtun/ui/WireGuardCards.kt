@@ -1,6 +1,7 @@
 package com.github.jaui.wgtun.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -34,6 +35,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.text.KeyboardOptions
 import com.github.jaui.wgtun.data.WgConfigForm
 import com.github.jaui.wgtun.data.WgPeerForm
+import com.github.jaui.wgtun.tunnel.PeerStatistics
 import com.github.jaui.wgtun.tunnel.WgConfigTransformer
 import com.github.jaui.wgtun.tunnel.WgTunnel
 
@@ -57,6 +59,7 @@ internal fun InterfaceDetailCard(
     name: String,
     form: WgConfigForm?,
     tunnelName: String,
+    tunnelled: Boolean,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     switchEnabled: Boolean,
@@ -77,6 +80,9 @@ internal fun InterfaceDetailCard(
     ) {
         ReadOnlyField("Name", name)
         ReadOnlyField("Tunnel name", tunnelName)
+        // The one place a direct profile still mentions wstunnel. Without it, "why is there no
+        // transport card on this profile" has no answer anywhere on the screen.
+        ReadOnlyField("Transport", if (tunnelled) "wstunnel" else "direct")
 
         if (form == null) {
             Text(
@@ -109,9 +115,47 @@ internal fun InterfaceDetailCard(
     }
 }
 
+/**
+ * @param statistics live counters for this peer, or null when the tunnel is not up. The whole
+ *        reason the detail screen is worth opening on a running tunnel: an interface can be "up"
+ *        and carrying nothing, and only the handshake time distinguishes the two.
+ */
 @Composable
-internal fun PeerDetailCard(peer: WgPeerForm, modifier: Modifier = Modifier) {
+internal fun PeerDetailCard(
+    peer: WgPeerForm,
+    statistics: PeerStatistics? = null,
+    modifier: Modifier = Modifier,
+) {
     SectionCard("Peer", modifier) {
+        if (statistics != null) {
+            val age = StatisticsFormat.handshakeAge(statistics)
+            val live = StatisticsFormat.isRecent(statistics)
+            Column {
+                Text(
+                    "Latest handshake",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = age ?: "never — nothing is getting through to this peer",
+                    style = MaterialTheme.typography.bodyMedium,
+                    // Amber rather than red for a stale handshake: the tunnel may simply have
+                    // been idle, and calling that an error would cry wolf.
+                    color = when {
+                        age == null -> MaterialTheme.colorScheme.error
+                        live -> MaterialTheme.colorScheme.onSurface
+                        else -> MaterialTheme.colorScheme.tertiary
+                    },
+                    modifier = Modifier.testTag(TAG_PEER_HANDSHAKE),
+                )
+            }
+            ReadOnlyField(
+                label = "Transfer",
+                value = StatisticsFormat.transfer(statistics),
+                modifier = Modifier.testTag(TAG_PEER_TRANSFER),
+            )
+        }
+
         ReadOnlyField("Public key", peer.publicKey, monospace = true)
         // The value itself is never shown: it is a second shared secret, and knowing it exists is
         // all the detail view has any use for.

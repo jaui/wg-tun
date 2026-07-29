@@ -25,19 +25,16 @@ import com.github.jaui.wgtun.data.Profile
  * block (see [com.github.jaui.wgtun.data.WsTunnelConf]).
  */
 
-/** Read-only view for the detail screen. */
+/**
+ * Read-only view for the detail screen.
+ *
+ * Only rendered for a profile that actually uses wstunnel. A direct profile is meant to look and
+ * behave exactly like the official WireGuard app, and a card full of transport settings that are
+ * not in play would be the largest thing on the screen with no bearing on anything.
+ */
 @Composable
 internal fun WsTunnelDetailCard(profile: Profile, modifier: Modifier = Modifier) {
     SectionCard("wstunnel", modifier) {
-        if (!profile.tunnelEnabled) {
-            Text(
-                "Disabled — WireGuard connects straight to its original endpoint and wstunnel " +
-                    "is not started.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.outline,
-            )
-        }
-
         ReadOnlyField("Server", profile.serverUrl.ifBlank { "not set" })
 
         if (profile.pathPrefix.isNotBlank()) {
@@ -85,6 +82,10 @@ internal fun WsTunnelDetailCard(profile: Profile, modifier: Modifier = Modifier)
 /**
  * Everything wstunnel is started with: where to connect, what to forward, how to recover.
  *
+ * The switch comes first and stays visible; everything below it disappears when it is off. That
+ * is the whole point of the setting — a direct profile should present the same surface as the
+ * official WireGuard app, not that app plus a dozen greyed-out transport fields.
+ *
  * @param enabled false while the tunnel is up — changing the transport under a running
  *        connection would be applied only on the next start, which is worse than not offering it
  */
@@ -95,19 +96,28 @@ internal fun WsTunnelEditorCard(
     onChange: (FormState) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    SectionCard("wstunnel", modifier) {
+    SectionCard("Transport", modifier) {
         SwitchRow(
             title = "Route through wstunnel",
-            subtitle = if (form.tunnelEnabled) {
-                "Endpoint, MTU, keepalive and the excluded package are rewritten on start."
-            } else {
-                "Direct: the config is used exactly as imported, wstunnel is not started."
+            subtitle = when {
+                !form.canTunnel ->
+                    "Not possible with ${form.wgForm?.configuredPeers} peers — the forwarder " +
+                        "points a single endpoint at the local listener. Remove peers to enable."
+                form.tunnelEnabled ->
+                    "Endpoint, MTU, keepalive and the excluded package are rewritten on start."
+                else ->
+                    "Direct: WireGuard connects to its own endpoint and wstunnel is not started. " +
+                        "The config is used exactly as written."
             },
-            checked = form.tunnelEnabled,
-            enabled = enabled,
+            checked = form.tunnelEnabled && form.canTunnel,
+            // Locked off rather than silently failing at start time, which is where
+            // WgConfigTransformer's own guard would otherwise catch it.
+            enabled = enabled && form.canTunnel,
             onCheckedChange = { onChange(form.copy(tunnelEnabled = it)) },
             tag = TAG_TUNNEL_ENABLED,
         )
+
+        if (!form.tunnelEnabled || !form.canTunnel) return@SectionCard
 
         TextField(
             value = form.serverUrl,

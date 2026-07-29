@@ -3,6 +3,7 @@ package com.github.jaui.wgtun.service
 import android.util.Log
 import com.github.jaui.wgtun.data.Profile
 import com.github.jaui.wgtun.tunnel.LogBuffer
+import com.github.jaui.wgtun.tunnel.PeerStatistics
 import com.github.jaui.wgtun.tunnel.TunnelException
 import com.github.jaui.wgtun.tunnel.WgConfigTransformer
 import com.github.jaui.wgtun.tunnel.WgTunnel
@@ -77,6 +78,28 @@ internal class GoBackendWireGuard(
         runCatching { backend().setState(tunnel, Tunnel.State.DOWN, null) }
             .onFailure { Log.w(TAG, "could not bring WireGuard down", it) }
         Unit
+    }
+
+    /**
+     * Reads the counters wireguard-go keeps, flattened away from the backend's own types.
+     *
+     * `Statistics` is keyed by `com.wireguard.crypto.Key`; the UI has the peer's public key as
+     * the base64 string from the config, so the mapping happens here rather than forcing that
+     * type across the boundary.
+     */
+    override suspend fun statistics(): List<PeerStatistics> = withContext(Dispatchers.IO) {
+        val stats = runCatching { backend().getStatistics(tunnel) }.getOrNull()
+            ?: return@withContext emptyList()
+
+        stats.peers().mapNotNull { key ->
+            val peer = stats.peer(key) ?: return@mapNotNull null
+            PeerStatistics(
+                publicKey = key.toBase64(),
+                rxBytes = peer.rxBytes(),
+                txBytes = peer.txBytes(),
+                latestHandshakeEpochMillis = peer.latestHandshakeEpochMillis(),
+            )
+        }
     }
 
     private fun describe(e: BackendException): String = when (e.reason) {

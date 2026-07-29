@@ -29,6 +29,8 @@ internal const val TAG_DETAIL_EXPORT = "action:exportOne"
 internal const val TAG_DETAIL_DELETE = "action:deleteOne"
 internal const val TAG_QR_IMAGE = "image:qr"
 internal const val TAG_RAW_CONFIG_REVEAL = "action:revealWgConfig"
+internal const val TAG_PEER_HANDSHAKE = "label:peerHandshake"
+internal const val TAG_PEER_TRANSFER = "label:peerTransfer"
 
 // -- editor -----------------------------------------------------------------------------
 internal const val TAG_SAVE = "action:save"
