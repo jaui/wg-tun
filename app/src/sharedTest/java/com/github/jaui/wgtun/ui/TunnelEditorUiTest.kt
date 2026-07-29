@@ -174,6 +174,31 @@ class TunnelEditorUiTest {
     }
 
     @Test
+    fun `clearing the tunnel name leaves it empty instead of snapping back`() {
+        // It used to run through sanitiseName, whose empty-string fallback is "wgtun". Clearing
+        // the field to type a new name put "wgtun" back under the cursor, and whatever was typed
+        // next landed after it.
+        show()
+
+        compose.onNodeWithTag(TAG_TUNNEL_NAME).performTextClearance()
+        assertEquals("", current().tunnelName)
+
+        compose.onNodeWithTag(TAG_TUNNEL_NAME).performTextInput("office")
+        assertEquals("office", current().tunnelName)
+    }
+
+    @Test
+    fun `an empty tunnel name is refused rather than silently named wgtun`() {
+        show()
+
+        compose.onNodeWithTag(TAG_TUNNEL_NAME).performTextClearance()
+        compose.onNodeWithTag(TAG_SAVE).performClick()
+
+        assertEquals(null, saved)
+        compose.onNodeWithText("Tunnel name is empty.").assertIsDisplayed()
+    }
+
+    @Test
     fun `an unparseable config falls back to raw editing`() {
         show(FormState.from(PROFILE.copy(wgConfigOriginal = "not a config at all")))
 

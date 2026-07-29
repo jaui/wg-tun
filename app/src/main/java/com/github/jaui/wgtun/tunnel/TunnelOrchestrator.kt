@@ -102,6 +102,16 @@ class TunnelOrchestrator(
     private val _activeProfileName = MutableStateFlow<String?>(null)
     val activeProfileName: StateFlow<String?> = _activeProfileName.asStateFlow()
 
+    private val _activeProfileTunnelled = MutableStateFlow(true)
+
+    /**
+     * Whether the running profile goes through wstunnel.
+     *
+     * Needed by whoever describes the connection to the user: "running through wstunnel" is a
+     * lie for a direct profile, and the notification had no way to know.
+     */
+    val activeProfileTunnelled: StateFlow<Boolean> = _activeProfileTunnelled.asStateFlow()
+
     /**
      * Per-peer counters right now, or empty when WireGuard is not up.
      *
@@ -152,6 +162,7 @@ class TunnelOrchestrator(
             }
             runningProfile = profile
             _activeProfileName.value = profile.name
+            _activeProfileTunnelled.value = profile.needsTransport
 
             profile.validationError()?.let { reason ->
                 fail("Profile '${profile.name}' is incomplete: $reason")

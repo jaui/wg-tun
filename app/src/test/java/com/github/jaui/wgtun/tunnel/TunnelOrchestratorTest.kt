@@ -142,6 +142,32 @@ class TunnelOrchestratorTest {
         val calls: List<String> get() = recorder.calls
     }
 
+    // -- what the notification is built from ---------------------------------------------
+
+    @Test
+    fun `the running profile's transport mode is published`() {
+        // The notification said "running through wstunnel" for every connection, including
+        // profiles that bypass it. It had no way to know; now it does.
+        runTest {
+            val f = Fixture(this)
+
+            f.orchestrator.start { DIRECT }
+            advanceUntilIdle()
+
+            assertEquals(false, f.orchestrator.activeProfileTunnelled.value)
+            assertEquals("Direct", f.orchestrator.activeProfileName.value)
+        }
+
+        runTest {
+            val f = Fixture(this)
+
+            f.orchestrator.start { TUNNELLED }
+            advanceUntilIdle()
+
+            assertEquals(true, f.orchestrator.activeProfileTunnelled.value)
+        }
+    }
+
     // -- startup order ------------------------------------------------------------------
 
     @Test

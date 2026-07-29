@@ -13,6 +13,7 @@ import com.github.jaui.wgtun.data.ImportResult
 import com.github.jaui.wgtun.data.ImportedTunnel
 import com.github.jaui.wgtun.data.Profile
 import com.github.jaui.wgtun.data.ProfileRepository
+import com.github.jaui.wgtun.data.WgConfigForm
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -131,13 +132,74 @@ internal class MainViewModel(
         }
     }
 
-    /** Saves [profile] and returns to its detail view. */
-    fun save(profile: Profile) {
+    // -- the editor ---------------------------------------------------------------------
+
+    /**
+     * What the editor currently holds, or null when it is not open.
+     *
+     * In the `SavedStateHandle` rather than a `remember` in the composable, and that is the fix
+     * for a reported bug rather than tidiness. It used to live in `WgTunApp` as
+     * `editorForm ?: FormState.from(...).also { editorForm = it }` — a state write during
+     * composition. Saving set it back to null *synchronously* while the database write was still
+     * in flight, so the very next recomposition re-seeded the editor from the profile as it was
+     * **before** the save. The typed value was still on screen from the caller's captured copy,
+     * which is why it looked like the first save had done nothing and the second one worked.
+     *
+     * Nothing writes it during composition now, and it is only cleared once the save has landed.
+     */
+    val editorForm: StateFlow<FormState?> = savedState.getStateFlow(KEY_EDITOR_FORM, null)
+
+    /**
+     * Loads [id] into the editor and navigates there — in that order, so the screen never
+     * composes without a form and never has to invent one.
+     *
+     * Read through [ProfileRepository.byId] rather than the cached list: right after a save the
+     * cache can still hold the previous version, and seeding the editor from it is how a stale
+     * edit gets written back over a fresh one.
+     */
+    fun openEditor(id: Long) {
         viewModelScope.launch {
-            val id = repository.save(profile)
+            savedState[KEY_EDITOR_FORM] = if (id == Screen.NEW_PROFILE_ID) {
+                newForm()
+            } else {
+                FormState.from(repository.byId(id) ?: Profile())
+            }
+            navigateTo(Screen.Editor(id))
+        }
+    }
+
+    fun updateEditorForm(form: FormState) {
+        savedState[KEY_EDITOR_FORM] = form
+    }
+
+    /** Persists what the editor holds, then — and only then — lands on its detail view. */
+    fun saveEditor() {
+        val form = editorForm.value ?: return
+        viewModelScope.launch {
+            val id = repository.save(form.toProfile())
+            savedState[KEY_EDITOR_FORM] = null
             replaceWith(Screen.Detail(id))
         }
     }
+
+    fun cancelEditor() {
+        savedState[KEY_EDITOR_FORM] = null
+        goBack()
+    }
+
+    /**
+     * A blank form with a key pair already generated.
+     *
+     * Generated up front rather than by the user pressing "generate" first: a profile without a
+     * private key cannot be saved, so that press is a step with no decision in it.
+     *
+     * `wgFormEdited = true` so the generated key is what gets written on save. It also means
+     * saving is refused until a peer has a public key, which is correct — a tunnel with an
+     * interface and nothing to talk to is not a tunnel.
+     */
+    private fun newForm(): FormState = FormState(name = "").withWgForm(
+        WgConfigForm(privateKey = WgConfigForm.generatePrivateKey())
+    )
 
     // -- multi-select ("action mode") ----------------------------------------------------
 
@@ -223,6 +285,7 @@ internal class MainViewModel(
     companion object {
         private const val KEY_BACK_STACK = "backStack"
         private const val KEY_SELECTION = "selection"
+        private const val KEY_EDITOR_FORM = "editorForm"
 
         fun factory(context: Context): ViewModelProvider.Factory {
             val application = context.applicationContext

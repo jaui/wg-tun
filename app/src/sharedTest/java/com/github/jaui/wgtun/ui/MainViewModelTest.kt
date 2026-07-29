@@ -342,6 +342,143 @@ class MainViewModelTest {
         assertEquals("Server URL is empty.", vm.lastValidationError.value)
     }
 
+    // -- editing ------------------------------------------------------------------------
+
+    @Test
+    fun `a rename is persisted by the first save, not the second`() = runTest {
+        // Reported from a device: editing the tunnel name only took effect on the second attempt.
+        val id = repository.save(
+            Profile(name = "home", serverUrl = "wss://a.b:443", wgConfigOriginal = conf())
+        )
+        val vm = model()
+        await(vm.profiles) { it.size == 1 }
+
+        vm.openEditor(id)
+        await(vm.screen) { it is Screen.Editor }
+        vm.updateEditorForm(vm.editorForm.value!!.copy(tunnelName = "renamed"))
+        vm.saveEditor()
+
+        assertEquals("renamed", await(repository.profiles) { it.single().tunnelName == "renamed" }
+            .single().tunnelName)
+        assertEquals(Screen.Detail(id), await(vm.screen) { it is Screen.Detail })
+    }
+
+    @Test
+    fun `the detail view sees the rename straight away`() = runTest {
+        // The other half of the same report: saved but not shown.
+        val id = repository.save(
+            Profile(name = "home", serverUrl = "wss://a.b:443", wgConfigOriginal = conf())
+        )
+        val vm = model()
+        await(vm.profiles) { it.size == 1 }
+
+        vm.openEditor(id)
+        await(vm.screen) { it is Screen.Editor }
+        vm.updateEditorForm(vm.editorForm.value!!.copy(name = "Zuhause"))
+        vm.saveEditor()
+        await(vm.screen) { it is Screen.Detail }
+
+        assertEquals("Zuhause", await(vm.profiles) { it.single().name == "Zuhause" }.single().name)
+        assertEquals("Zuhause", vm.profile(id)!!.name)
+    }
+
+    @Test
+    fun `every editable field survives a single save`() = runTest {
+        val id = repository.save(
+            Profile(name = "home", serverUrl = "wss://a.b:443", wgConfigOriginal = conf())
+        )
+        val vm = model()
+        await(vm.profiles) { it.size == 1 }
+
+        vm.openEditor(id)
+        await(vm.screen) { it is Screen.Editor }
+        vm.updateEditorForm(
+            vm.editorForm.value!!.copy(
+                name = "Zuhause",
+                tunnelName = "zuhause",
+                serverUrl = "wss://new.example:8443",
+                pathPrefix = "s3cr3t",
+                localBind = "0.0.0.0",
+                localPort = "51999",
+                remoteHost = "10.0.0.1",
+                remotePort = "51998",
+                proto = Profile.Proto.TCP,
+                udpTimeoutSec = "90",
+                tlsVerify = true,
+                sniOverride = "cdn.example",
+                httpProxy = "http://proxy:3128",
+                connectionRetryMaxBackoffSec = "45",
+                websocketPingFrequencySec = "15",
+                rustLog = "debug",
+                mtu = "1420",
+            )
+        )
+        vm.saveEditor()
+        await(vm.screen) { it is Screen.Detail }
+
+        val saved = await(repository.profiles) { it.single().name == "Zuhause" }.single()
+        assertEquals("zuhause", saved.tunnelName)
+        assertEquals("wss://new.example:8443", saved.serverUrl)
+        assertEquals("s3cr3t", saved.pathPrefix)
+        assertEquals("0.0.0.0", saved.localBind)
+        assertEquals(51999, saved.localPort)
+        assertEquals("10.0.0.1", saved.remoteHost)
+        assertEquals(51998, saved.remotePort)
+        assertEquals(Profile.Proto.TCP, saved.proto)
+        assertEquals(90, saved.udpTimeoutSec)
+        assertEquals(true, saved.tlsVerify)
+        assertEquals("cdn.example", saved.sniOverride)
+        assertEquals("http://proxy:3128", saved.httpProxy)
+        assertEquals(45, saved.connectionRetryMaxBackoffSec)
+        assertEquals(15, saved.websocketPingFrequencySec)
+        assertEquals("debug", saved.rustLog)
+        assertEquals(1420, saved.mtu)
+        // The id must not change -- a save that inserted instead of updating would leave two.
+        assertEquals(id, saved.id)
+    }
+
+    @Test
+    fun `a new profile is inserted once, not on every save`() = runTest {
+        val vm = model()
+
+        vm.openEditor(Screen.NEW_PROFILE_ID)
+        await(vm.screen) { it is Screen.Editor }
+        vm.updateEditorForm(
+            vm.editorForm.value!!.copy(name = "fresh", serverUrl = "wss://a.b:443")
+        )
+        vm.saveEditor()
+
+        assertEquals(listOf("fresh"), awaitProfiles(1).map { it.name })
+    }
+
+    @Test
+    fun `the editor form is dropped on cancel but not the stored profile`() = runTest {
+        val id = repository.save(Profile(name = "home", serverUrl = "wss://a.b:443"))
+        val vm = model()
+        await(vm.profiles) { it.size == 1 }
+
+        vm.openEditor(id)
+        await(vm.screen) { it is Screen.Editor }
+        vm.updateEditorForm(vm.editorForm.value!!.copy(name = "discarded"))
+        vm.cancelEditor()
+
+        assertNull(vm.editorForm.value)
+        assertEquals("home", repository.byId(id)!!.name)
+    }
+
+    @Test
+    fun `the editor form survives a new ViewModel over the same saved state`() = runTest {
+        // A rotation mid-edit used to throw the typing away.
+        val id = repository.save(Profile(name = "home", serverUrl = "wss://a.b:443"))
+        val vm = model()
+        await(vm.profiles) { it.size == 1 }
+        vm.openEditor(id)
+        await(vm.screen) { it is Screen.Editor }
+        vm.updateEditorForm(vm.editorForm.value!!.copy(name = "half typed"))
+
+        assertEquals("half typed", model().editorForm.value?.name)
+    }
+
     @Test
     fun `deleting removes the profiles and leaves no selection behind`() = runTest {
         val a = repository.save(Profile(name = "a"))

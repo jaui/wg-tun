@@ -187,7 +187,7 @@ internal fun InterfaceEditorCard(
             value = form.tunnelName,
             // Filtered rather than validated: the value becomes the network interface name, and
             // WireGuard's pattern is ASCII only -- a "Büro" typed here fails much later.
-            onValueChange = { onChange(form.copy(tunnelName = WgTunnel.sanitiseName(it))) },
+            onValueChange = { onChange(form.copy(tunnelName = WgTunnel.filterName(it))) },
             label = "Tunnel name",
             supportingText = "At most 15 characters from a-z, A-Z, 0-9, _=+.-",
             modifier = Modifier.testTag(TAG_TUNNEL_NAME),

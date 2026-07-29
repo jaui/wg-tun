@@ -27,11 +27,20 @@ class WgTunnel(private val tunnelName: String = DEFAULT_NAME) : Tunnel {
         fun isNameChar(c: Char): Boolean =
             c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c in "_=+.-"
 
+        /**
+         * Strips whatever WireGuard will not accept, leaving an empty string empty.
+         *
+         * What a text field needs. [sanitiseName]'s fallback to [DEFAULT_NAME] is right for an
+         * import — a file has to end up called *something* — and wrong under a cursor: clearing
+         * the field to type a new name made it snap back to "wgtun", so the name the user then
+         * typed landed after it.
+         */
+        fun filterName(raw: String): String =
+            raw.filter(::isNameChar).take(Tunnel.NAME_MAX_LENGTH)
+
         /** Trims and sanitises an arbitrary string into something WireGuard accepts. */
-        fun sanitiseName(raw: String): String {
-            val cleaned = raw.filter(::isNameChar).take(Tunnel.NAME_MAX_LENGTH)
-            return cleaned.ifEmpty { DEFAULT_NAME }
-        }
+        fun sanitiseName(raw: String): String =
+            filterName(raw).ifEmpty { DEFAULT_NAME }
     }
 
     private val _state = MutableStateFlow(Tunnel.State.DOWN)

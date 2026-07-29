@@ -65,11 +65,11 @@ internal fun WgTunApp(ensureVpnPermission: ((Boolean) -> Unit) -> Unit = { it(tr
     val importResult by viewModel.importResult.collectAsStateWithLifecycle()
     val importError by viewModel.importError.collectAsStateWithLifecycle()
     val validationError by viewModel.lastValidationError.collectAsStateWithLifecycle()
+    val editorForm by viewModel.editorForm.collectAsStateWithLifecycle()
 
     var sheetOpen by remember { mutableStateOf(false) }
     var qrPayload by remember { mutableStateOf<Pair<String, String>?>(null) }
     var pendingExport by remember { mutableStateOf<List<Profile>>(emptyList()) }
-    var editorForm by remember { mutableStateOf<FormState?>(null) }
 
     val activity = LocalActivity.current
     BackHandler(enabled = true) { if (!viewModel.goBack()) activity?.finish() }
@@ -199,10 +199,10 @@ internal fun WgTunApp(ensureVpnPermission: ((Boolean) -> Unit) -> Unit = { it(tr
                     // detail view with live counters on it would be a lie.
                     statistics = if (profile.id == activeProfileId) statistics else emptyList(),
                     onBack = { viewModel.goBack() },
-                    onEdit = {
-                        editorForm = FormState.from(profile)
-                        viewModel.navigateTo(Screen.Editor(profile.id))
-                    },
+                    // Loaded from the database rather than from the profile this screen is
+                    // rendering: right after a save the cached list can still hold the previous
+                    // version, and editing from that writes a stale copy back.
+                    onEdit = { viewModel.openEditor(profile.id) },
                     onSetTunnelState = { setTunnelState(profile, it) },
                     onShowQrCode = {
                         BiometricGate.require(context, "The code contains the private key") {
@@ -219,25 +219,21 @@ internal fun WgTunApp(ensureVpnPermission: ((Boolean) -> Unit) -> Unit = { it(tr
         }
 
         is Screen.Editor -> {
-            // Seeded on navigation so an unsaved edit is not thrown away by a recomposition; the
-            // ViewModel is what carries it across a rotation.
-            val form = editorForm ?: FormState.from(
-                viewModel.profile(current.profileId) ?: Profile()
-            ).also { editorForm = it }
-
-            TunnelEditorScreen(
-                form = form,
-                isNew = current.isNew,
-                onChange = { editorForm = it },
-                onCancel = {
-                    editorForm = null
-                    viewModel.goBack()
-                },
-                onSave = {
-                    viewModel.save(form.toProfile())
-                    editorForm = null
-                },
-            )
+            // The form is loaded before navigation, so it is always here by the time this
+            // composes. Nothing is written to it during composition -- that was the bug where a
+            // rename only took on the second save.
+            val form = editorForm
+            if (form == null) {
+                LoadingScreen(Modifier.fillMaxSize())
+            } else {
+                TunnelEditorScreen(
+                    form = form,
+                    isNew = current.isNew,
+                    onChange = viewModel::updateEditorForm,
+                    onCancel = viewModel::cancelEditor,
+                    onSave = viewModel::saveEditor,
+                )
+            }
         }
 
         is Screen.Log -> LogScreen(
@@ -275,16 +271,7 @@ internal fun WgTunApp(ensureVpnPermission: ((Boolean) -> Unit) -> Unit = { it(tr
             },
             onCreateEmpty = {
                 sheetOpen = false
-                // A fresh key pair up front: a new profile without one cannot be saved, and
-                // making the user press "generate" first is a step with no decision in it.
-                editorForm = FormState().let {
-                    it.withWgForm(
-                        (it.wgForm ?: return@let it).copy(
-                            privateKey = com.github.jaui.wgtun.data.WgConfigForm.generatePrivateKey()
-                        )
-                    ).copy(name = "", wgFormEdited = false)
-                }
-                viewModel.navigateTo(Screen.Editor(Screen.NEW_PROFILE_ID))
+                viewModel.openEditor(Screen.NEW_PROFILE_ID)
             },
         )
     }

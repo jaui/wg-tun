@@ -1,9 +1,7 @@
 package com.github.jaui.wgtun.service
 
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -11,8 +9,6 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
-import com.github.jaui.wgtun.MainActivity
-import com.github.jaui.wgtun.R
 import com.github.jaui.wgtun.data.ProfileRepository
 import com.github.jaui.wgtun.tunnel.PeerStatistics
 import com.github.jaui.wgtun.tunnel.TunnelOrchestrator
@@ -46,8 +42,7 @@ class TunnelService : Service() {
         const val ACTION_STOP = "com.github.jaui.wgtun.action.STOP"
         const val ACTION_TOGGLE = "com.github.jaui.wgtun.action.TOGGLE"
 
-        private const val CHANNEL_ID = "tunnel_status"
-        private const val NOTIFICATION_ID = 1
+        private const val NOTIFICATION_ID = TunnelNotification.NOTIFICATION_ID
 
         private val _state = MutableStateFlow(TunnelState.IDLE)
 
@@ -109,7 +104,7 @@ class TunnelService : Service() {
         ).apply {
             onFinished = { failed -> stopForegroundAndSelf(keepNotification = failed) }
         }
-        createNotificationChannel()
+        TunnelNotification.createChannel(this)
         mirrorOrchestratorState()
     }
 
@@ -225,60 +220,13 @@ class TunnelService : Service() {
         }
     }
 
-    private fun createNotificationChannel() {
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            getString(R.string.notification_channel_name),
-            NotificationManager.IMPORTANCE_LOW,
-        ).apply {
-            description = getString(R.string.notification_channel_description)
-            setShowBadge(false)
-        }
-        getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
-    }
-
-    private fun buildNotification(state: TunnelState): Notification {
-        val text = when (state) {
-            TunnelState.IDLE -> "Not connected"
-            TunnelState.STARTING -> "Connecting to the wstunnel server..."
-            TunnelState.WS_UP -> "Transport up - waiting for the WireGuard app"
-            TunnelState.WG_UP -> "Connected - WireGuard running through wstunnel"
-            TunnelState.DEGRADED -> "Transport lost, reconnecting..."
-            TunnelState.STOPPING -> "Shutting down..."
-            TunnelState.FAILED -> orchestrator.lastError.value ?: "Failed"
-        }
-        val title = orchestrator.activeProfileName.value?.let { "wg-tun - $it" }
-            ?: getString(R.string.app_name)
-
-        val contentIntent = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java)
-                .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
-            PendingIntent.FLAG_IMMUTABLE,
+    /** Whatever the orchestrator currently knows, in notification form. */
+    private fun buildNotification(state: TunnelState): Notification =
+        TunnelNotification.build(
+            context = this,
+            state = state,
+            profileName = orchestrator.activeProfileName.value,
+            tunnelled = orchestrator.activeProfileTunnelled.value,
+            lastError = orchestrator.lastError.value,
         )
-        val stopIntent = PendingIntent.getService(
-            this,
-            1,
-            Intent(this, TunnelService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_IMMUTABLE,
-        )
-
-        return Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(title)
-            .setContentText(text)
-            .setStyle(Notification.BigTextStyle().bigText(text))
-            .setContentIntent(contentIntent)
-            .setOngoing(state.isActive)
-            .setOnlyAlertOnce(true)
-            .addAction(
-                Notification.Action.Builder(
-                    null as android.graphics.drawable.Icon?,
-                    "Stop",
-                    stopIntent,
-                ).build()
-            )
-            .build()
-    }
 }

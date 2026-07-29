@@ -135,6 +135,10 @@ data class Profile(
     fun validationError(): String? = when {
         name.isBlank() ->
             "Profile name is empty."
+        // Checked rather than defaulted: `WgTunnel.sanitiseName` would quietly turn an empty one
+        // into "wgtun", and a tunnel named after nothing the user typed is worse than a refusal.
+        managesWireGuard && tunnelName.isBlank() ->
+            "Tunnel name is empty."
         tunnelEnabled && serverUrl.isBlank() ->
             "Server URL is empty."
         tunnelEnabled && !serverUrl.startsWith("wss://") && !serverUrl.startsWith("ws://") ->
