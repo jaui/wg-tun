@@ -130,16 +130,15 @@ internal fun TunnelDetailScreen(
                 name = profile.name,
                 form = wgForm,
                 tunnelName = profile.tunnelName,
-                tunnelled = profile.tunnelEnabled,
                 checked = isActive,
                 onCheckedChange = onSetTunnelState,
                 switchEnabled = !state.isBusy,
                 switchTag = tagTunnelSwitch(profile.id),
             )
 
-            // Left out entirely for a direct profile: nothing on this card would be in play, and
-            // the screen is meant to be the official app's for a profile that behaves like it.
-            if (profile.tunnelEnabled) WsTunnelDetailCard(profile)
+            // Always shown, dimmed when the transport is off: the settings are still the
+            // profile's, and a card that disappears reads as one that was deleted.
+            WsTunnelDetailCard(profile)
 
             wgForm?.peers?.filter { it.publicKey.isNotBlank() }?.forEach { peer ->
                 // Matched by public key rather than by position: the backend reports peers in

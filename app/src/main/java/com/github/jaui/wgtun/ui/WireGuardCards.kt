@@ -59,7 +59,6 @@ internal fun InterfaceDetailCard(
     name: String,
     form: WgConfigForm?,
     tunnelName: String,
-    tunnelled: Boolean,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     switchEnabled: Boolean,
@@ -80,9 +79,6 @@ internal fun InterfaceDetailCard(
     ) {
         ReadOnlyField("Name", name)
         ReadOnlyField("Tunnel name", tunnelName)
-        // The one place a direct profile still mentions wstunnel. Without it, "why is there no
-        // transport card on this profile" has no answer anywhere on the screen.
-        ReadOnlyField("Transport", if (tunnelled) "wstunnel" else "direct")
 
         if (form == null) {
             Text(

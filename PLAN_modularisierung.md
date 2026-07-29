@@ -297,6 +297,13 @@ der Ein-Peer-Zwang galt global. Jetzt gilt er nur für getunnelte Profile — er
 wstunnel-Bedingung (ein Endpunkt auf einen lokalen Listener), keine von WireGuard. Ein
 Mehr-Peer-Import wird dadurch zu einem Direktprofil statt zu einem Fehler.
 
+> **Korrektur nach Rückmeldung.** Der erste Wurf ließ die wstunnel-Karte bei ausgeschaltetem
+> Transport ganz verschwinden — begründet damit, dass ein Direktprofil aussehen soll wie die
+> offizielle App. Das war aus Nutzersicht falsch: eine eingetragene Server-URL, die verschwindet,
+> sieht gelöscht aus, und ob sie noch da ist, ließ sich nur durch Wiedereinschalten prüfen. Jetzt
+> bleibt die Karte stehen, ausgegraut (`alpha 0.38`, Materials Disabled-Wert) mit einer Zeile
+> *Tunnel off*. Der Schalter selbst bleibt bedienbar — er ist der Weg zurück.
+
 **Ein dritter Fehler nebenbei:** `"%.1f".format(…)` nimmt die Standard-Locale und lieferte auf
 einem deutschen Gerät `9,4 MiB` mitten in einer englischen Oberfläche — und der Test dafür wäre je
 nach Rechner durchgelaufen oder nicht. Jetzt `Locale.ROOT`, passend zu dem, was `wg show` druckt.

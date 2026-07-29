@@ -87,13 +87,16 @@ from ever finishing and hang every test of the state machine.
 Each profile carries its own transport settings and WireGuard config, plus a **Route through
 wstunnel** switch.
 
-**Off, the app is the official WireGuard app.** The config is used exactly as written — no
-endpoint rewrite, no forced MTU, no excluded package, and wstunnel is never started. The detail
-and editor screens drop their wstunnel cards entirely, keeping one line in *Interface* to say so.
-Multi-peer configs are accepted, because the one-peer rule is a wstunnel constraint (the forwarder
-points a single endpoint at the local listener), not a WireGuard one. Importing a multi-peer
-config therefore produces a direct profile rather than an error, and the switch is locked off for
-it with the reason given.
+**Off, the app behaves like the official WireGuard app.** The config is used exactly as written —
+no endpoint rewrite, no forced MTU, no excluded package, and wstunnel is never started. Multi-peer
+configs are accepted, because the one-peer rule is a wstunnel constraint (the forwarder points a
+single endpoint at the local listener), not a WireGuard one. Importing a multi-peer config
+therefore produces a direct profile rather than an error, and the switch is locked off for it with
+the reason given.
+
+The wstunnel card stays on screen either way, greyed out with a *Tunnel off* notice. It was hidden
+at first, and that was wrong: a server URL and a path prefix that vanish look deleted, and the
+only way to check they had survived would have been to switch the transport back on.
 
 **Only one profile can be active at a time.** That is not a policy choice: `GoBackend` tears down
 a running tunnel before bringing up another, and Android permits a single `VpnService`. The

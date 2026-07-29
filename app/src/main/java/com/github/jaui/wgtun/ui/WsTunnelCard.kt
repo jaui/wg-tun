@@ -1,6 +1,7 @@
 package com.github.jaui.wgtun.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.KeyboardOptions
@@ -11,6 +12,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -28,63 +30,118 @@ import com.github.jaui.wgtun.data.Profile
 /**
  * Read-only view for the detail screen.
  *
- * Only rendered for a profile that actually uses wstunnel. A direct profile is meant to look and
- * behave exactly like the official WireGuard app, and a card full of transport settings that are
- * not in play would be the largest thing on the screen with no bearing on anything.
+ * Always rendered, dimmed when the transport is off rather than hidden. Hiding it made the
+ * settings look deleted: somebody who had filled in a server URL and then switched the transport
+ * off had no way to see that the values were still there, short of switching it back on.
  */
 @Composable
 internal fun WsTunnelDetailCard(profile: Profile, modifier: Modifier = Modifier) {
     SectionCard("wstunnel", modifier) {
-        ReadOnlyField("Server", profile.serverUrl.ifBlank { "not set" })
-
-        if (profile.pathPrefix.isNotBlank()) {
-            // Never shown, not even behind a reveal: this is a shared secret whose only use is
-            // being sent to the server, and the export path is where it belongs.
-            ReadOnlyField("Path prefix", "•".repeat(profile.pathPrefix.length.coerceAtMost(24)))
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(24.dp), modifier = Modifier.fillMaxWidth()) {
-            ReadOnlyField("Protocol", profile.proto.name, Modifier.weight(1f))
-            ReadOnlyField("Verify TLS", if (profile.tlsVerify) "yes" else "no", Modifier.weight(1f))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(24.dp), modifier = Modifier.fillMaxWidth()) {
-            ReadOnlyField(
-                "Local listener",
-                "${profile.localBind}:${profile.localPort}",
-                Modifier.weight(1f),
-            )
-            ReadOnlyField(
-                "Forwards to",
-                "${profile.remoteHost}:${profile.remotePort}",
-                Modifier.weight(1f),
+        if (!profile.tunnelEnabled) {
+            TransportOffNotice(
+                "Tunnel off — WireGuard connects straight to its own endpoint. These settings " +
+                    "are kept but not used."
             )
         }
 
-        if (profile.sniOverride.isNotBlank()) ReadOnlyField("SNI override", profile.sniOverride)
-        if (profile.httpProxy.isNotBlank()) ReadOnlyField("HTTP proxy", "configured")
+        Dimmed(profile.tunnelEnabled) {
+            ReadOnlyField("Server", profile.serverUrl.ifBlank { "not set" })
 
-        Row(horizontalArrangement = Arrangement.spacedBy(24.dp), modifier = Modifier.fillMaxWidth()) {
-            ReadOnlyField(
-                "Max backoff",
-                "${profile.connectionRetryMaxBackoffSec} s",
-                Modifier.weight(1f),
-            )
-            ReadOnlyField(
-                "WS ping",
-                "${profile.websocketPingFrequencySec} s",
-                Modifier.weight(1f),
-            )
+            if (profile.pathPrefix.isNotBlank()) {
+                // Never shown, not even behind a reveal: this is a shared secret whose only use
+                // is being sent to the server, and the export path is where it belongs.
+                ReadOnlyField(
+                    "Path prefix",
+                    "•".repeat(profile.pathPrefix.length.coerceAtMost(24)),
+                )
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(24.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                ReadOnlyField("Protocol", profile.proto.name, Modifier.weight(1f))
+                ReadOnlyField(
+                    "Verify TLS",
+                    if (profile.tlsVerify) "yes" else "no",
+                    Modifier.weight(1f),
+                )
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(24.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                ReadOnlyField(
+                    "Local listener",
+                    "${profile.localBind}:${profile.localPort}",
+                    Modifier.weight(1f),
+                )
+                ReadOnlyField(
+                    "Forwards to",
+                    "${profile.remoteHost}:${profile.remotePort}",
+                    Modifier.weight(1f),
+                )
+            }
+
+            if (profile.sniOverride.isNotBlank()) {
+                ReadOnlyField("SNI override", profile.sniOverride)
+            }
+            if (profile.httpProxy.isNotBlank()) ReadOnlyField("HTTP proxy", "configured")
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(24.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                ReadOnlyField(
+                    "Max backoff",
+                    "${profile.connectionRetryMaxBackoffSec} s",
+                    Modifier.weight(1f),
+                )
+                ReadOnlyField(
+                    "WS ping",
+                    "${profile.websocketPingFrequencySec} s",
+                    Modifier.weight(1f),
+                )
+            }
+            ReadOnlyField("RUST_LOG", profile.rustLog)
         }
-        ReadOnlyField("RUST_LOG", profile.rustLog)
     }
 }
 
 /**
+ * Dims [content] when the transport is off, without disabling it.
+ *
+ * The values stay selectable and copyable — they are still the profile's configuration, they are
+ * simply not in play. Material's own disabled alpha, so a switched-off card reads the same as a
+ * switched-off field in the editor next to it.
+ */
+@Composable
+private fun Dimmed(active: Boolean, content: @Composable () -> Unit) {
+    Column(
+        modifier = Modifier.alpha(if (active) 1f else DISABLED_ALPHA),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) { content() }
+}
+
+/** The one line that says why everything below it is greyed out. */
+@Composable
+private fun TransportOffNotice(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.tertiary,
+    )
+}
+
+/** Material 3's disabled content alpha. */
+private const val DISABLED_ALPHA = 0.38f
+
+/**
  * Everything wstunnel is started with: where to connect, what to forward, how to recover.
  *
- * The switch comes first and stays visible; everything below it disappears when it is off. That
- * is the whole point of the setting — a direct profile should present the same surface as the
- * official WireGuard app, not that app plus a dozen greyed-out transport fields.
+ * The switch comes first; everything below it stays on screen when it is off, greyed out. Hiding
+ * it would be tidier and was wrong: a server URL and a path prefix that vanish look deleted, and
+ * the only way to check they survived would be to switch the transport back on.
  *
  * @param enabled false while the tunnel is up — changing the transport under a running
  *        connection would be applied only on the next start, which is worse than not offering it
@@ -96,7 +153,10 @@ internal fun WsTunnelEditorCard(
     onChange: (FormState) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    SectionCard("Transport", modifier) {
+    // The switch itself stays live even when the fields under it do not -- it is the way back.
+    val fieldsEnabled = enabled && form.tunnelEnabled && form.canTunnel
+
+    SectionCard("wstunnel", modifier) {
         SwitchRow(
             title = "Route through wstunnel",
             subtitle = when {
@@ -117,14 +177,19 @@ internal fun WsTunnelEditorCard(
             tag = TAG_TUNNEL_ENABLED,
         )
 
-        if (!form.tunnelEnabled || !form.canTunnel) return@SectionCard
+        if (!fieldsEnabled && enabled) {
+            TransportOffNotice(
+                "Tunnel off — WireGuard connects straight to its own endpoint. The settings " +
+                    "below are kept and will be used again when you switch it back on."
+            )
+        }
 
         TextField(
             value = form.serverUrl,
             onValueChange = { onChange(form.copy(serverUrl = it)) },
             label = "Server URL",
             placeholder = "wss://example.org:443",
-            enabled = enabled,
+            enabled = fieldsEnabled,
             modifier = Modifier.testTag(TAG_SERVER_URL),
         )
         OutlinedTextField(
@@ -135,7 +200,7 @@ internal fun WsTunnelEditorCard(
                 Text("Only needed if the server was started with one. Stays on this device.")
             },
             singleLine = true,
-            enabled = enabled,
+            enabled = fieldsEnabled,
             visualTransformation = PasswordVisualTransformation(),
             // Password keyboard type as well as the masking: it keeps the secret out of the
             // keyboard's suggestion and autocorrect dictionaries.
@@ -151,7 +216,7 @@ internal fun WsTunnelEditorCard(
                 "authenticates end to end. Turn this on only if the server's certificate " +
                 "validates — otherwise the connection never completes.",
             checked = form.tlsVerify,
-            enabled = enabled,
+            enabled = fieldsEnabled,
             onCheckedChange = { onChange(form.copy(tlsVerify = it)) },
             tag = TAG_TLS_VERIFY,
         )
@@ -160,14 +225,14 @@ internal fun WsTunnelEditorCard(
             value = form.sniOverride,
             onValueChange = { onChange(form.copy(sniOverride = it)) },
             label = "TLS SNI override (optional)",
-            enabled = enabled,
+            enabled = fieldsEnabled,
         )
         TextField(
             value = form.httpProxy,
             onValueChange = { onChange(form.copy(httpProxy = it)) },
             label = "HTTP proxy (optional)",
             placeholder = "user:pass@host:port",
-            enabled = enabled,
+            enabled = fieldsEnabled,
         )
 
         HorizontalDivider()
@@ -178,7 +243,7 @@ internal fun WsTunnelEditorCard(
                 FilterChip(
                     selected = form.proto == proto,
                     onClick = { onChange(form.copy(proto = proto)) },
-                    enabled = enabled,
+                    enabled = fieldsEnabled,
                     label = { Text(proto.name) },
                 )
             }
@@ -189,14 +254,14 @@ internal fun WsTunnelEditorCard(
                 value = form.localPort,
                 onValueChange = { onChange(form.copy(localPort = it)) },
                 label = "Local port",
-                enabled = enabled,
+                enabled = fieldsEnabled,
                 modifier = Modifier.weight(1f).testTag(TAG_LOCAL_PORT),
             )
             NumberField(
                 value = form.remotePort,
                 onValueChange = { onChange(form.copy(remotePort = it)) },
                 label = "Remote port",
-                enabled = enabled,
+                enabled = fieldsEnabled,
                 modifier = Modifier.weight(1f).testTag(TAG_REMOTE_PORT),
             )
         }
@@ -205,7 +270,7 @@ internal fun WsTunnelEditorCard(
             onValueChange = { onChange(form.copy(localBind = it)) },
             label = "Local bind address",
             supportingText = "127.0.0.1 keeps other devices off the tunnel.",
-            enabled = enabled,
+            enabled = fieldsEnabled,
         )
         TextField(
             value = form.remoteHost,
@@ -213,7 +278,7 @@ internal fun WsTunnelEditorCard(
             label = "Remote host (as seen by the server)",
             supportingText =
                 "Usually 127.0.0.1 -- the server runs with --restrict-to localhost:51820.",
-            enabled = enabled,
+            enabled = fieldsEnabled,
             modifier = Modifier.testTag(TAG_REMOTE_HOST),
         )
 
@@ -222,7 +287,7 @@ internal fun WsTunnelEditorCard(
                 value = form.udpTimeoutSec,
                 onValueChange = { onChange(form.copy(udpTimeoutSec = it)) },
                 label = "UDP timeout (s)",
-                enabled = enabled && form.proto == Profile.Proto.UDP,
+                enabled = fieldsEnabled && form.proto == Profile.Proto.UDP,
                 modifier = Modifier.weight(1f),
             )
             OutlinedTextField(
@@ -230,7 +295,7 @@ internal fun WsTunnelEditorCard(
                 onValueChange = { onChange(form.copy(rustLog = it.trim())) },
                 label = { Text("RUST_LOG") },
                 singleLine = true,
-                enabled = enabled,
+                enabled = fieldsEnabled,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -242,14 +307,14 @@ internal fun WsTunnelEditorCard(
                 value = form.connectionRetryMaxBackoffSec,
                 onValueChange = { onChange(form.copy(connectionRetryMaxBackoffSec = it)) },
                 label = "Max backoff (s)",
-                enabled = enabled,
+                enabled = fieldsEnabled,
                 modifier = Modifier.weight(1f),
             )
             NumberField(
                 value = form.websocketPingFrequencySec,
                 onValueChange = { onChange(form.copy(websocketPingFrequencySec = it)) },
                 label = "WS ping (s)",
-                enabled = enabled,
+                enabled = fieldsEnabled,
                 modifier = Modifier.weight(1f),
             )
         }

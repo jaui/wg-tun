@@ -5,6 +5,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -215,19 +217,30 @@ class TunnelEditorUiTest {
     // -- direct mode --------------------------------------------------------------------
 
     @Test
-    fun `turning the transport off collapses its settings away`() {
-        // With the transport off the editor should present the same surface as the official
-        // WireGuard app -- not that app plus a dozen irrelevant fields.
+    fun `turning the transport off disables its settings without hiding them`() {
+        // Hiding them looked like deletion. They stay on screen, greyed out, with the reason.
         show()
-        compose.onNodeWithTag(TAG_SERVER_URL).assertExists()
 
         compose.onNodeWithTag(TAG_TUNNEL_ENABLED).performScrollTo().performClick()
 
-        compose.onNodeWithTag(TAG_SERVER_URL).assertDoesNotExist()
-        compose.onNodeWithTag(TAG_PATH_PREFIX).assertDoesNotExist()
-        compose.onNodeWithTag(TAG_LOCAL_PORT).assertDoesNotExist()
-        // The switch itself stays, or there would be no way back.
-        compose.onNodeWithTag(TAG_TUNNEL_ENABLED).assertExists()
+        compose.onNodeWithTag(TAG_SERVER_URL).assertExists().assertIsNotEnabled()
+        compose.onNodeWithTag(TAG_PATH_PREFIX).assertExists().assertIsNotEnabled()
+        compose.onNodeWithTag(TAG_LOCAL_PORT).assertExists().assertIsNotEnabled()
+        // The switch itself stays live, or there would be no way back.
+        compose.onNodeWithTag(TAG_TUNNEL_ENABLED).assertIsEnabled()
+        compose.onNodeWithText("Tunnel off", substring = true).assertExists()
+    }
+
+    @Test
+    fun `a server url survives the transport being switched off and on`() {
+        // The complaint that prompted this: values that vanish look gone.
+        show()
+
+        compose.onNodeWithTag(TAG_TUNNEL_ENABLED).performScrollTo().performClick()
+        compose.onNodeWithTag(TAG_TUNNEL_ENABLED).performClick()
+
+        assertEquals("wss://vpn.example.net:443", current().serverUrl)
+        compose.onNodeWithTag(TAG_SERVER_URL).assertIsEnabled()
     }
 
     @Test

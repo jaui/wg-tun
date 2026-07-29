@@ -168,28 +168,25 @@ class TunnelDetailUiTest {
     }
 
     @Test
-    fun `a direct profile drops the wstunnel card entirely`() {
-        // With the transport off it should read as the official WireGuard app's detail view --
-        // a card of settings that are not in play would be the biggest thing on the screen and
-        // change nothing.
+    fun `a direct profile keeps its wstunnel card, greyed out with a reason`() {
+        // Hiding it made the settings look deleted: there was no way to see that a server URL
+        // had survived the switch short of switching it back on.
         show(PROFILE.copy(tunnelEnabled = false))
 
-        compose.onNodeWithText("wss://vpn.example.net:443").assertDoesNotExist()
-        compose.onNodeWithText("Local listener").assertDoesNotExist()
-
-        // But the fact itself has to be discoverable somewhere: the Interface card's one line.
-        compose.onNodeWithText("Transport").assertExists()
-        compose.onNodeWithText("direct").assertExists()
-        compose.onAllNodesWithText("wstunnel").assertCountEquals(0)
+        compose.onNodeWithText("wstunnel").assertExists()
+        compose.onNodeWithText("wss://vpn.example.net:443").assertExists()
+        compose.onNodeWithText("Local listener").assertExists()
+        compose.onNodeWithText(
+            "Tunnel off — WireGuard connects straight to its own endpoint. These settings are " +
+                "kept but not used.",
+        ).assertExists()
     }
 
     @Test
-    fun `a tunnelled profile names its transport`() {
+    fun `a tunnelled profile has no such notice`() {
         show()
 
-        compose.onNodeWithText("Transport").assertExists()
-        // Twice: the Interface card's one-line summary, and the card's own title.
-        compose.onAllNodesWithText("wstunnel").assertCountEquals(2)
+        compose.onNodeWithText("Tunnel off", substring = true).assertDoesNotExist()
     }
 
     // -- live counters ------------------------------------------------------------------

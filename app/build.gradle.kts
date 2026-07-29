@@ -41,8 +41,8 @@ android {
         applicationId = "com.github.jaui.wgtun"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 6
-        versionName = "0.6.0"
+        versionCode = 7
+        versionName = "0.6.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // Upstream wstunnel only publishes an android_arm64 build, and this is the only ABI
