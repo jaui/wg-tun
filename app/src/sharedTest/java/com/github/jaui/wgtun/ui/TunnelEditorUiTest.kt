@@ -247,6 +247,44 @@ class TunnelEditorUiTest {
         assertTrue(cancelled)
     }
 
+    // -- fields that only apply in one mode ----------------------------------------------
+
+    @Test
+    fun `listen port and the config MTU are disabled while the transport carries the tunnel`() {
+        // WgConfigTransformer drops ListenPort and overrides MTU on every start, so an editable
+        // field here would have its value silently discarded. That is also why the empty Listen
+        // port field looked odd: Material puts the label inside an empty field, and this one had
+        // no business being editable in the first place.
+        show()
+
+        compose.onNodeWithText("Listen port").assertExists().assertIsNotEnabled()
+        compose.onNodeWithText(
+            "Listen port and MTU are set by the transport", substring = true,
+        ).assertExists()
+    }
+
+    @Test
+    fun `a direct profile may set listen port and MTU itself`() {
+        show(FormState.from(PROFILE.copy(tunnelEnabled = false)))
+
+        compose.onNodeWithText("Listen port").assertExists().assertIsEnabled()
+        compose.onNodeWithText(
+            "Listen port and MTU are set by the transport", substring = true,
+        ).assertDoesNotExist()
+    }
+
+    @Test
+    fun `the tunnelled MTU is editable and is the one that gets saved`() {
+        // It had a field in the old single-screen UI and lost it in the rewrite, which left the
+        // number the README calls out as a throughput trade-off with nowhere to set it.
+        show()
+
+        compose.onNodeWithTag(TAG_MTU).performScrollTo().performTextReplacement("1420")
+        compose.onNodeWithTag(TAG_SAVE).performClick()
+
+        assertEquals(1420, saved!!.toProfile().mtu)
+    }
+
     // -- direct mode --------------------------------------------------------------------
 
     @Test

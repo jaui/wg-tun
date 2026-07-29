@@ -328,8 +328,23 @@ internal fun InterfaceEditorCard(
                 value = wg.listenPort,
                 onValueChange = { onChange(form.withWgForm(wg.copy(listenPort = it))) },
                 label = "Listen port",
-                enabled = true,
+                // Disabled while routing through wstunnel, because WgConfigTransformer drops
+                // ListenPort outright -- it would fight the local listener for the same port. An
+                // editable field whose value is silently discarded is worse than none.
+                enabled = !form.tunnelEnabled,
+                // No placeholder to say "dropped": a placeholder only renders once the label has
+                // floated, which for an empty unfocused field is never — and a disabled field
+                // cannot be focused. The sentence under the row carries it instead.
                 modifier = Modifier.weight(0.3f),
+            )
+        }
+        if (form.tunnelEnabled) {
+            Text(
+                "Listen port and MTU are set by the transport: the port would collide with the " +
+                    "local wstunnel listener, and the MTU has to match what fits through the " +
+                    "tunnel. Both are in the wstunnel card.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.outline,
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -343,7 +358,9 @@ internal fun InterfaceEditorCard(
                 value = wg.mtu,
                 onValueChange = { onChange(form.withWgForm(wg.copy(mtu = it))) },
                 label = "MTU",
-                enabled = true,
+                // Same reason: rewriteInterface calls setMtu(profile.mtu), so whatever stands
+                // here is overwritten on every start.
+                enabled = !form.tunnelEnabled,
                 modifier = Modifier.weight(0.3f),
             )
         }

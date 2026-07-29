@@ -98,7 +98,10 @@ class TunnelDetailUiTest {
         compose.onNodeWithText(PUBLIC_KEY).assertExists()
         compose.onNodeWithText("10.10.10.2/32").assertExists()
         compose.onNodeWithText("192.168.1.204").assertExists()
-        compose.onNodeWithText("1280").assertExists()
+        // Twice: the config's own MTU in the Interface card, and the tunnelled one in the
+        // wstunnel card -- which is the value that actually applies.
+        compose.onAllNodesWithText("1280").assertCountEquals(2)
+        compose.onNodeWithText("MTU (tunnelled)").assertExists()
     }
 
     @Test

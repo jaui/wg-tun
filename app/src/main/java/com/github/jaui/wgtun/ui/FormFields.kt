@@ -140,14 +140,22 @@ internal fun NumberField(
     label: String,
     enabled: Boolean,
     modifier: Modifier = Modifier,
+    placeholder: String? = null,
+    supportingText: String? = null,
 ) {
     OutlinedTextField(
         value = value,
         onValueChange = { input -> onValueChange(input.filter { it.isDigit() }) },
         label = { Text(label) },
+        // No `labelPosition`: Material 3 1.4 only offers it on the `TextFieldState` overload, so
+        // on this one the label sits inside an empty, unfocused field and there is no switch for
+        // it. Which is why an empty numeric field that does nothing is worse than it looks — see
+        // the callers, where the inert ones are now disabled with a reason.
+        placeholder = placeholder?.let { { Text(it) } },
         singleLine = true,
         enabled = enabled,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        supportingText = supportingText?.let { { Text(it) } },
         modifier = modifier,
     )
 }

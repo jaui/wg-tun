@@ -104,6 +104,9 @@ internal fun WsTunnelDetailCard(profile: Profile, modifier: Modifier = Modifier)
                 )
             }
             ReadOnlyField("RUST_LOG", profile.rustLog)
+            // Here rather than in the Interface card because this is the one that applies: the
+            // config's own MTU is overwritten with it on every start.
+            ReadOnlyField("MTU (tunnelled)", "${profile.mtu}")
         }
     }
 }
@@ -233,6 +236,23 @@ internal fun WsTunnelEditorCard(
             label = "HTTP proxy (optional)",
             placeholder = "user:pass@host:port",
             enabled = fieldsEnabled,
+        )
+
+        HorizontalDivider()
+        Text("Tunnelled WireGuard", style = MaterialTheme.typography.titleSmall)
+
+        // This is the MTU that actually applies: rewriteInterface calls setMtu with it on every
+        // start, overriding whatever the .conf says. It had a field in the old single-screen UI
+        // and lost it in the rewrite -- which left the one number the README calls out as a
+        // throughput trade-off with nowhere to set it.
+        NumberField(
+            value = form.mtu,
+            onValueChange = { onChange(form.copy(mtu = it)) },
+            label = "MTU",
+            enabled = fieldsEnabled,
+            supportingText = "1280 matches the server; the extra encapsulation otherwise causes " +
+                "UDP fragmentation. Overrides the config's own MTU.",
+            modifier = Modifier.fillMaxWidth().testTag(TAG_MTU),
         )
 
         HorizontalDivider()
