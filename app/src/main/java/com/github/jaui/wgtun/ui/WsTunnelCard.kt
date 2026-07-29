@@ -18,6 +18,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.github.jaui.wgtun.data.Profile
+import com.github.jaui.wgtun.tunnel.WgTunnel
 
 /**
  * The wstunnel section — wg-tun's own, with no counterpart in the official app.
@@ -37,6 +38,11 @@ import com.github.jaui.wgtun.data.Profile
 @Composable
 internal fun WsTunnelDetailCard(profile: Profile, modifier: Modifier = Modifier) {
     SectionCard("wstunnel", modifier) {
+        // Outside the dimming below: the interface name applies whether or not wstunnel is
+        // under it. Kept next to the transport rather than next to the profile name, where the
+        // two read as duplicates.
+        ReadOnlyField("Tunnel name", profile.tunnelName)
+
         if (!profile.tunnelEnabled) {
             TransportOffNotice(
                 "Tunnel off — WireGuard connects straight to its own endpoint. These settings " +
@@ -157,6 +163,24 @@ internal fun WsTunnelEditorCard(
     val fieldsEnabled = enabled && form.tunnelEnabled && form.canTunnel
 
     SectionCard("wstunnel", modifier) {
+        // Above the switch and deliberately not greyed out with the rest: this is the network
+        // interface's name, which WireGuard needs whether or not wstunnel is under it. It sits
+        // here rather than in the Interface card because directly beneath "Profile name" the two
+        // read as duplicates — wg-tun has two names where the official app has one.
+        TextField(
+            value = form.tunnelName,
+            // Filtered rather than validated: the value becomes the network interface name, and
+            // WireGuard's pattern is ASCII only -- a "Büro" typed here fails much later.
+            onValueChange = { onChange(form.copy(tunnelName = WgTunnel.filterName(it))) },
+            label = "Tunnel name",
+            supportingText = "The network interface, shown in Android's VPN settings. " +
+                "At most 15 characters from a-z, A-Z, 0-9, _=+.-",
+            enabled = enabled,
+            modifier = Modifier.testTag(TAG_TUNNEL_NAME),
+        )
+
+        HorizontalDivider()
+
         SwitchRow(
             title = "Route through wstunnel",
             subtitle = when {

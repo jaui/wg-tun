@@ -54,15 +54,19 @@ thing:
 | Screen | What is on it |
 |---|---|
 | **Tunnel list** | one row per profile, name and switch; long-press for multi-select (delete, export); **+** opens the add sheet; overflow has *Export all*, *Log*, *Settings* |
-| **Detail** | read-only cards: *Interface*, ***wstunnel***, one per *Peer* — with live counters while the tunnel is up; overflow shows the QR code, exports, or deletes |
+| **Detail** | read-only cards: *Interface*, ***wstunnel***, one per *Peer* — with live counters while the tunnel is up — and last the whole thing as text; overflow shows the QR code, exports, or deletes |
 | **Editor** | the same cards, editable, plus a collapsed *Raw configuration* field |
 | **Log** | wstunnel's output and the app's own notes, with ANSI colours rendered |
 | **Settings** | export all, log, battery optimisation, version |
 
-Two things differ from the original on purpose. The *wstunnel* card has no counterpart there —
-it is a third section of the configuration. And the running row shows *what* the tunnel is doing
-(`Connecting…`, `Transport up`, `Transport lost, reconnecting…`), because wg-tun has states
-between off and on that belong where the user is looking rather than only in the log.
+Three things differ from the original on purpose. The *wstunnel* card has no counterpart there —
+it is a third section of the configuration, and it also holds the **tunnel name**, because wg-tun
+has two names where the official app has one and next to *Profile name* the two read as
+duplicates. The running row shows *what* the tunnel is doing (`Connecting…`, `Transport up`,
+`Transport lost, reconnecting…`), because wg-tun has states between off and on that belong where
+the user is looking rather than only in the log. And the detail screen ends with the whole
+configuration as text — collapsed, and showing the *export* form, comment block included, so the
+format is checkable rather than something to take on trust.
 
 ### Is it actually working?
 

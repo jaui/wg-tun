@@ -8,7 +8,9 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.github.jaui.wgtun.data.ConfigExporter
 import com.github.jaui.wgtun.data.Profile
 import com.github.jaui.wgtun.tunnel.PeerStatistics
 import com.github.jaui.wgtun.tunnel.TunnelState
@@ -91,7 +93,8 @@ class TunnelDetailUiTest {
     fun `the interface card shows what the config says`() {
         show()
 
-        compose.onNodeWithText("home-wg").assertIsDisplayed()
+        // The tunnel name has moved to the transport card; the profile name stays here.
+        compose.onNodeWithText("Name").assertIsDisplayed()
         compose.onNodeWithText(PUBLIC_KEY).assertExists()
         compose.onNodeWithText("10.10.10.2/32").assertExists()
         compose.onNodeWithText("192.168.1.204").assertExists()
@@ -180,6 +183,43 @@ class TunnelDetailUiTest {
             "Tunnel off — WireGuard connects straight to its own endpoint. These settings are " +
                 "kept but not used.",
         ).assertExists()
+    }
+
+    @Test
+    fun `the tunnel name sits with the transport, not next to the profile name`() {
+        // Beneath "Profile name" the two read as duplicates -- wg-tun has two names where the
+        // official app has one.
+        show()
+
+        compose.onNodeWithText("Tunnel name").assertExists()
+        compose.onNodeWithText("home-wg").assertExists()
+    }
+
+    // -- the configuration as text --------------------------------------------------------
+
+    @Test
+    fun `the configuration is on the preview, collapsed`() {
+        show()
+
+        compose.onNodeWithTag(TAG_DETAIL_CONFIG).assertDoesNotExist()
+        compose.onNodeWithText(PRIVATE_KEY).assertDoesNotExist()
+
+        compose.onNodeWithTag(TAG_DETAIL_CONFIG_REVEAL).performScrollTo().performClick()
+
+        compose.onNodeWithTag(TAG_DETAIL_CONFIG).assertExists()
+    }
+
+    @Test
+    fun `the revealed text is what an export would contain`() {
+        // The export text, not the stored .conf: it is what a QR code or a shared file holds,
+        // wstunnel comment block and all, which makes the format checkable rather than trusted.
+        show()
+
+        compose.onNodeWithTag(TAG_DETAIL_CONFIG_REVEAL).performScrollTo().performClick()
+
+        compose.onNodeWithText(ConfigExporter.toConfText(PROFILE)).assertExists()
+        compose.onNodeWithText("# [WSTunnel]", substring = true).assertExists()
+        compose.onNodeWithText(PRIVATE_KEY, substring = true).assertExists()
     }
 
     @Test

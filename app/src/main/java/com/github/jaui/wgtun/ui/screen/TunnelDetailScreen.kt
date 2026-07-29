@@ -36,6 +36,7 @@ import com.github.jaui.wgtun.tunnel.PeerStatistics
 import com.github.jaui.wgtun.tunnel.TunnelState
 import com.github.jaui.wgtun.ui.InterfaceDetailCard
 import com.github.jaui.wgtun.ui.PeerDetailCard
+import com.github.jaui.wgtun.ui.RawConfigDetailCard
 import com.github.jaui.wgtun.ui.TAG_DETAIL_DELETE
 import com.github.jaui.wgtun.ui.TAG_DETAIL_EDIT
 import com.github.jaui.wgtun.ui.TAG_DETAIL_EXPORT
@@ -129,7 +130,6 @@ internal fun TunnelDetailScreen(
             InterfaceDetailCard(
                 name = profile.name,
                 form = wgForm,
-                tunnelName = profile.tunnelName,
                 checked = isActive,
                 onCheckedChange = onSetTunnelState,
                 switchEnabled = !state.isBusy,
@@ -158,6 +158,10 @@ internal fun TunnelDetailScreen(
                     color = MaterialTheme.colorScheme.outline,
                 )
             }
+
+            // Last, because it repeats everything above it as text -- but present, because the
+            // cards above are an interpretation and this is the thing itself.
+            RawConfigDetailCard(profile)
         }
     }
 

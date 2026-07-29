@@ -31,6 +31,8 @@ internal const val TAG_QR_IMAGE = "image:qr"
 internal const val TAG_RAW_CONFIG_REVEAL = "action:revealWgConfig"
 internal const val TAG_PEER_HANDSHAKE = "label:peerHandshake"
 internal const val TAG_PEER_TRANSFER = "label:peerTransfer"
+internal const val TAG_DETAIL_CONFIG_REVEAL = "action:revealDetailConfig"
+internal const val TAG_DETAIL_CONFIG = "label:detailConfig"
 
 // -- editor -----------------------------------------------------------------------------
 internal const val TAG_SAVE = "action:save"

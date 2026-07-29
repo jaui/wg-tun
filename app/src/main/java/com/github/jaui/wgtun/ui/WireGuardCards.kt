@@ -1,13 +1,18 @@
 package com.github.jaui.wgtun.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Autorenew
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -25,7 +30,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
@@ -33,6 +40,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.text.KeyboardOptions
+import com.github.jaui.wgtun.data.ConfigExporter
+import com.github.jaui.wgtun.data.Profile
 import com.github.jaui.wgtun.data.WgConfigForm
 import com.github.jaui.wgtun.data.WgPeerForm
 import com.github.jaui.wgtun.tunnel.PeerStatistics
@@ -58,7 +67,6 @@ import com.github.jaui.wgtun.tunnel.WgTunnel
 internal fun InterfaceDetailCard(
     name: String,
     form: WgConfigForm?,
-    tunnelName: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     switchEnabled: Boolean,
@@ -78,7 +86,6 @@ internal fun InterfaceDetailCard(
         },
     ) {
         ReadOnlyField("Name", name)
-        ReadOnlyField("Tunnel name", tunnelName)
 
         if (form == null) {
             Text(
@@ -164,6 +171,78 @@ internal fun PeerDetailCard(
     }
 }
 
+/**
+ * The whole configuration as text, collapsed, on the detail screen.
+ *
+ * Deliberately the *export* text rather than the stored `.conf`: it is what a QR code or a shared
+ * file would contain, wstunnel comment block and all. That makes the format visible instead of
+ * something the user has to take on trust — and it is the fastest way to check what a profile
+ * will actually hand to somebody.
+ *
+ * Behind a reveal because it carries the private key, and with the same reasoning as the editor's
+ * raw field: hidden until asked for, never in the saved-instance state.
+ */
+@Composable
+internal fun RawConfigDetailCard(profile: Profile, modifier: Modifier = Modifier) {
+    var revealed by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val text = remember(profile) { ConfigExporter.toConfText(profile) }
+
+    SectionCard(
+        title = "Configuration",
+        modifier = modifier,
+        action = {
+            if (revealed) {
+                IconButton(onClick = {
+                    context.getSystemService(ClipboardManager::class.java)
+                        ?.setPrimaryClip(ClipData.newPlainText(profile.name, text))
+                }) { Icon(Icons.Default.ContentCopy, contentDescription = "Copy configuration") }
+            }
+        },
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = if (revealed) {
+                    "Exactly what an export or a QR code would contain."
+                } else {
+                    "${text.trim().lines().size} lines, including the private key."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.outline,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                onClick = { revealed = !revealed },
+                modifier = Modifier.testTag(TAG_DETAIL_CONFIG_REVEAL),
+            ) {
+                Icon(
+                    if (revealed) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                    contentDescription = null,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(if (revealed) "Hide" else "Show")
+            }
+        }
+
+        if (revealed) {
+            Text(
+                text = text,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                    .padding(8.dp)
+                    .testTag(TAG_DETAIL_CONFIG),
+            )
+        }
+    }
+}
+
 // -- editor -----------------------------------------------------------------------------
 
 @Composable
@@ -183,15 +262,8 @@ internal fun InterfaceEditorCard(
             trim = false,
             modifier = Modifier.testTag(TAG_PROFILE_NAME),
         )
-        TextField(
-            value = form.tunnelName,
-            // Filtered rather than validated: the value becomes the network interface name, and
-            // WireGuard's pattern is ASCII only -- a "Büro" typed here fails much later.
-            onValueChange = { onChange(form.copy(tunnelName = WgTunnel.filterName(it))) },
-            label = "Tunnel name",
-            supportingText = "At most 15 characters from a-z, A-Z, 0-9, _=+.-",
-            modifier = Modifier.testTag(TAG_TUNNEL_NAME),
-        )
+        // The tunnel name used to sit here, directly under the profile name, where the two read
+        // as duplicates of each other. It lives in the transport card now.
 
         if (wg == null) {
             Text(
