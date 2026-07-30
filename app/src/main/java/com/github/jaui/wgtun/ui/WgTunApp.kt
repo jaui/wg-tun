@@ -271,7 +271,11 @@ internal fun WgTunApp(ensureVpnPermission: ((Boolean) -> Unit) -> Unit = { it(tr
                         .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
                         .setPrompt("Point the camera at the other device's QR code")
                         .setBeepEnabled(false)
-                        .setOrientationLocked(false)
+                        // Locked, which is the library's default and was wrong to switch off:
+                        // unlocked let its manifest's sensorLandscape take over, so the camera
+                        // swung to landscape whatever the phone was doing. Locked, it fixes the
+                        // orientation it launched in and stays there.
+                        .setOrientationLocked(true)
                 )
             },
             onCreateEmpty = {

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -37,6 +38,20 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!--
+          The QR scanner, re-declared only to undo one attribute.
+
+          zxing-android-embedded ships its CaptureActivity with
+          android:screenOrientation="sensorLandscape", so the camera swung into landscape and
+          stayed there however the phone was held. fullUser follows the device while honouring
+          the user's auto-rotate setting; the library then locks to whatever orientation it
+          launched in, so it opens portrait and stays portrait.
+        -->
+        <activity
+            android:name="com.journeyapps.barcodescanner.CaptureActivity"
+            android:screenOrientation="fullUser"
+            tools:replace="android:screenOrientation" />
 
         <!--
           specialUse: there is no dedicated foreground-service type for a VPN transport
