@@ -70,11 +70,38 @@ uploadToken=...
 
 ## Deploy
 
+Two routes, both free at this volume. Pick by uplink:
+
 ```batch
-gcloud_build.bat
+gcloud_build.bat        REM baut in der Cloud -- laedt ~14 KB Quelltext hoch
+build_for_cloud.bat     REM baut lokal      -- laedt ~200 MB Image-Layer hoch
 ```
 
-Builds, pushes and deploys via `cloudbuild.yaml`, then prints the service URL.
+On a thin upstream `gcloud_build.bat` wins by an order of magnitude: what goes up is the recipe,
+not the result. Locally is faster when the uplink is fat and the Docker cache is warm, and it works
+without Cloud Build at all.
+
+### Keeping both free
+
+| | |
+|---|---|
+| Cloud Build | 2,500 build-minutes/month free — **only on the default machine type**. `cloudbuild.yaml` therefore sets no `machineType`; asking for `E2_HIGHCPU_8` (as the reference project does) bills from the first minute |
+| Artifact Registry | 0.5 GB free. A cleanup policy keeps the last 3 versions and drops anything over 30 days: `gcloud artifacts repositories set-cleanup-policies wgtun-repo --policy=artifact-cleanup-policy.json --no-dry-run` |
+| Build source bucket | `gs://wg-tun-releases_cloudbuild` collects a tarball per build; a lifecycle rule deletes them after 7 days |
+| Cloud Run | scales to zero, 2M requests/month free |
+| Cloud Storage | the APK bucket is the one thing *not* in a perpetual free tier in `europe-west3` — about 0.2 cents a month for 100 MB |
+
+### `PORT` is reserved
+
+Cloud Run refuses a deploy that sets `PORT` via `--set-env-vars`:
+
+```
+ERROR: spec.template.spec.containers[0].env: The following reserved env names were provided: PORT.
+```
+
+`--port 8080` already says what the container listens on. The reference project's `cloudbuild.yaml`
+carries `PORT=8080` in its env vars and its `build_for_cloud.bat` does not — which is the likely
+reason its Cloud Build route never completed while the local one did.
 
 ## Publishing a build
 

@@ -1,8 +1,14 @@
+# Was Cloud Build hochlaedt, ist der Bauplan -- nicht das Repository.
+#
+# Uebrig bleiben app.py, requirements.txt, Dockerfile.cloudrun und cloudbuild.yaml,
+# zusammen rund 13 KB. Genau darin liegt der Vorteil gegenueber dem lokalen Bauen:
+# ueber eine duenne Leitung geht der Bauplan hoch statt 200 MB Image-Layer.
 .git/
 .gitignore
+.gcloudignore
 __pycache__/
 *.pyc
 venv/
 .venv/
+*.bat
 README.md
-gcloud_*.bat
