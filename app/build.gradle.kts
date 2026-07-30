@@ -20,6 +20,10 @@ room {
 /** Generated, not committed — see [emulatorWstunnelBinary]. */
 val EMULATOR_JNILIBS_DIR = "build/generated/emulatorJniLibs"
 
+/** Bumped here and read by both `defaultConfig` and [publishRelease], so they cannot disagree. */
+val APP_VERSION_CODE = 13
+val APP_VERSION_NAME = "0.7.3"
+
 /**
  * Release signing material, kept out of version control.
  *
@@ -41,8 +45,8 @@ android {
         applicationId = "com.github.jaui.wgtun"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 13
-        versionName = "0.7.3"
+        versionCode = APP_VERSION_CODE
+        versionName = APP_VERSION_NAME
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // Upstream wstunnel only publishes an android_arm64 build, and this is the only ABI
@@ -165,6 +169,52 @@ val emulatorWstunnelBinary = tasks.register<Copy>("emulatorWstunnelBinary") {
 
 tasks.matching { it.name == "mergeDebugJniLibFolders" }.configureEach {
     dependsOn(emulatorWstunnelBinary)
+}
+
+/**
+ * Puts the signed release APK where Syncthing picks it up: `./gradlew :app:publishRelease`.
+ *
+ * `dist/` is a send-only Syncthing folder shared with the phone, so a file appearing there is on
+ * the device seconds later. One file per build, named `wg-tun-<version>-<short hash>-arm64.apk` —
+ * the hash is what makes an APK traceable to the code inside it, and a second copy under a
+ * version-only name would be the same bytes with the traceability stripped off.
+ *
+ * Refuses to run on a dirty working tree. Building before committing produces a file name that
+ * points at a commit which does not contain the build — the failure mode this task exists to make
+ * impossible, because it is invisible afterwards.
+ */
+val gitShortHash = providers.exec {
+    commandLine("git", "rev-parse", "--short", "HEAD")
+}.standardOutput.asText.map { it.trim() }
+
+val gitIsDirty = providers.exec {
+    commandLine("git", "status", "--porcelain")
+}.standardOutput.asText.map { it.isNotBlank() }
+
+tasks.register<Copy>("publishRelease") {
+    group = "distribution"
+    description = "Copies the signed release APK into dist/, ready for Syncthing."
+    dependsOn("assembleRelease")
+
+    // Locals, not the script-level vals directly: a lambda referencing those captures the whole
+    // script object, which the configuration cache cannot serialise.
+    val version = APP_VERSION_NAME
+    val hash = gitShortHash
+    val dirty = gitIsDirty
+
+    from(layout.buildDirectory.file("outputs/apk/release/app-release.apk"))
+    into(rootProject.layout.projectDirectory.dir("dist"))
+    rename { "wg-tun-$version-${hash.get()}-arm64.apk" }
+
+    doFirst {
+        check(!dirty.get()) {
+            "The working tree is dirty. Commit first, or the hash in the file name will name a " +
+                "commit that does not contain this build."
+        }
+    }
+    doLast {
+        logger.lifecycle("dist/wg-tun-$version-${hash.get()}-arm64.apk")
+    }
 }
 
 /**
