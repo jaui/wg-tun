@@ -21,7 +21,7 @@ echo   Image:      %IMAGE_NAME%
 echo.
 
 echo [1/3] Setting Google Cloud project...
-gcloud config set project %PROJECT_ID%
+call gcloud config set project %PROJECT_ID%
 if %ERRORLEVEL% NEQ 0 (
     echo [ERROR] Failed to set project!
     pause
@@ -41,7 +41,7 @@ echo.
 
 REM Baut, pusht und deployt in einem Schritt. Das Upload-Token kommt aus Secret Manager
 REM und steht deshalb in keinem Build-Log.
-gcloud builds submit --config cloudbuild.yaml --substitutions TAG_NAME=manual
+call gcloud builds submit --config cloudbuild.yaml --substitutions TAG_NAME=manual
 
 if %ERRORLEVEL% NEQ 0 (
     echo.
@@ -60,7 +60,7 @@ echo.
 
 echo [3/3] Done. Service URL:
 echo.
-gcloud run services describe %SERVICE_NAME% --region %REGION% --format "value(status.url)"
+call gcloud run services describe %SERVICE_NAME% --region %REGION% --format "value(status.url)"
 echo.
 
 echo ========================================

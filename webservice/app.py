@@ -28,8 +28,12 @@ app = Flask(__name__)
 # Google Cloud Run sets K_SERVICE automatically; same trick the calendar service uses.
 IS_PRODUCTION = os.environ.get("K_SERVICE") is not None
 
-BUCKET_NAME = os.environ.get("WGTUN_BUCKET", "wgtun-releases")
-UPLOAD_TOKEN = os.environ.get("WGTUN_UPLOAD_TOKEN", "")
+BUCKET_NAME = os.environ.get("WGTUN_BUCKET", "wg-tun-releases-apk")
+
+# Stripped, because a secret written with `echo x | gcloud secrets create` carries a trailing
+# CRLF and one written from a file does not. A token that differs from the client's by invisible
+# whitespace fails to compare, and the error it produces -- 401 -- says nothing about why.
+UPLOAD_TOKEN = os.environ.get("WGTUN_UPLOAD_TOKEN", "").strip()
 
 APK_CONTENT_TYPE = "application/vnd.android.package-archive"
 
