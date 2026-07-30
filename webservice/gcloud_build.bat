@@ -6,9 +6,10 @@ echo Google Cloud Build - wg-tun Releases
 echo ========================================
 echo.
 
-set PROJECT_ID=tk-calendar-webservice
+REM Eigenes Projekt -- muss zu gcloud_setup.bat passen.
+set PROJECT_ID=wg-tun-releases
 set REGION=europe-west3
-set REPO_NAME=tk-calendar-repo
+set REPO_NAME=wgtun-repo
 set IMAGE_NAME=wgtun-releases
 set SERVICE_NAME=wgtun-releases
 
@@ -48,8 +49,9 @@ if %ERRORLEVEL% NEQ 0 (
     echo.
     echo Troubleshooting:
     echo   1. gcloud_setup.bat schon gelaufen?
-    echo   2. Cloud Build API aktiviert?
+    echo   2. Projekt %PROJECT_ID% vorhanden und mit Abrechnung verknuepft?
     echo   3. Repository vorhanden: %REPO_NAME%
+    echo   4. Bucket-Name in cloudbuild.yaml (_BUCKET) passend zu gcloud_setup.bat?
     echo.
     pause
     exit /b 1

@@ -2,8 +2,20 @@
 
 Serves the signed APKs: an index page, a stable `/current` link, and `/upload` for the build
 machine. Deployment follows the conventions of `tk-calendar-webservice` — Flask behind gunicorn on
-Cloud Run, `europe-west3`, same GCP project and Artifact Registry, but a **separate service** so a
-deploy of one cannot take down the other.
+Cloud Run, `europe-west3` — but in a **project of its own**, so billing, permissions and outages
+are separate from anything else.
+
+| | |
+|---|---|
+| Project | `wg-tun-releases` (globally unique; change it in `gcloud_setup.bat` if taken) |
+| Region | `europe-west3` |
+| Registry | `wgtun-repo` |
+| Service | `wgtun-releases` |
+| Bucket | `wg-tun-releases-apk` |
+| Runtime identity | `wgtun-run@wg-tun-releases.iam.gserviceaccount.com` |
+
+The service runs under its own service account with exactly two permissions — objects in the
+bucket, and reading the upload token. Not the project default, which may do considerably more.
 
 ## Endpoints
 
@@ -38,10 +50,18 @@ random; both would if the service ever accepted uploads from more than one place
 gcloud_setup.bat
 ```
 
-Enables the APIs, creates the bucket `gs://wgtun-releases` and the Artifact Registry repo if
-missing, generates a random upload token into Secret Manager, and grants the Cloud Run service
-account access to both. **It prints the token once** — put it in `wgtun-upload.properties` in the
-project root (gitignored):
+Eight steps, each skipped if already done, so it is safe to re-run: creates the GCP project, links
+the billing account (picked automatically when there is exactly one open), enables the APIs,
+creates the Artifact Registry repo and the bucket, creates the runtime service account, generates
+a random upload token into Secret Manager, and grants the four permissions involved.
+
+Two things that will stop it. **The project ID is globally unique** — if `wg-tun-releases` is taken
+by anyone, step 1 fails and you change `PROJECT_ID` at the top. So is the **bucket name**, in a
+separate namespace, which is why it defaults to `<project>-apk`; if you change either, change
+`_BUCKET` in `cloudbuild.yaml` to match.
+
+**It prints the upload token once** — put it in `wgtun-upload.properties` in the project root
+(gitignored):
 
 ```properties
 uploadUrl=https://wgtun-releases-....a.run.app
@@ -87,3 +107,7 @@ takes the newest; `/current.json` carries the same information if you would rath
 
 Cloud Run scales to zero, so idle costs nothing. Storage is a few cents a month for a handful of
 20 MiB files; egress is a few cents per gigabyte pulled. Well inside the free tier at this volume.
+
+Because it is its own project, the bill is itemised separately — and `gcloud projects delete
+wg-tun-releases` removes the whole thing, which is the other reason not to have put it next to
+something you want to keep.

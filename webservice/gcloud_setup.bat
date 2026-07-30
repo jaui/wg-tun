@@ -6,14 +6,22 @@ echo Google Cloud Setup - wg-tun Releases
 echo ========================================
 echo.
 
-REM Konfiguration -- gleiches Projekt und gleiche Registry wie tk-calendar-webservice,
-REM aber ein eigener Cloud-Run-Dienst und ein eigener Bucket.
-set PROJECT_ID=tk-calendar-webservice
+REM ---------------------------------------------------------------------------
+REM Eigenes Projekt, bewusst getrennt von tk-calendar-webservice: getrennte
+REM Abrechnung, getrennte Rechte, und ein Fehlgriff hier kann den Kalender nicht
+REM mitreissen.
+REM
+REM PROJECT_ID ist WELTWEIT eindeutig. Ist der Name vergeben -- auch von einem
+REM fremden Konto -- schlaegt Schritt 1 fehl; dann hier einen anderen eintragen.
+REM ---------------------------------------------------------------------------
+set PROJECT_ID=wg-tun-releases
+set PROJECT_NAME=wg-tun Releases
 set REGION=europe-west3
-set REPO_NAME=tk-calendar-repo
+set REPO_NAME=wgtun-repo
 set SERVICE_NAME=wgtun-releases
-set BUCKET=wgtun-releases
+set BUCKET=%PROJECT_ID%-apk
 set TOKEN_SECRET=wgtun-upload-token
+set RUN_SA_NAME=wgtun-run
 
 echo Current configuration:
 echo   Project ID: %PROJECT_ID%
@@ -23,74 +31,146 @@ echo   Service:    %SERVICE_NAME%
 echo   Bucket:     gs://%BUCKET%
 echo.
 
-echo [1/6] Setting Google Cloud project...
-gcloud config set project %PROJECT_ID%
+echo [1/8] Creating project...
+gcloud projects describe %PROJECT_ID% >nul 2>&1
 if %ERRORLEVEL% NEQ 0 (
-    echo [ERROR] Failed to set project!
+    gcloud projects create %PROJECT_ID% --name="%PROJECT_NAME%"
+    if !ERRORLEVEL! NEQ 0 (
+        echo.
+        echo [ERROR] Projekt konnte nicht angelegt werden.
+        echo.
+        echo   Haeufigster Grund: die ID ist weltweit schon vergeben.
+        echo   Dann oben PROJECT_ID aendern, z.B. %PROJECT_ID%-%RANDOM%
+        echo.
+        pause
+        exit /b 1
+    )
+) else (
+    echo   Project %PROJECT_ID% already exists.
+)
+gcloud config set project %PROJECT_ID%
+echo.
+
+echo [2/8] Linking billing account...
+REM Ohne Abrechnung laesst sich Cloud Run nicht deployen. Bei genau einem offenen
+REM Konto wird es automatisch genommen, sonst hier die ID eintragen.
+for /f "delims=" %%B in ('gcloud billing accounts list --filter^="open=true" --format^="value(name.basename())" 2^>nul') do set BILLING=%%B
+if "!BILLING!"=="" (
+    echo [ERROR] Kein offenes Abrechnungskonto gefunden.
+    echo   gcloud billing accounts list
+    pause
+    exit /b 1
+)
+echo   Billing account: !BILLING!
+gcloud billing projects link %PROJECT_ID% --billing-account=!BILLING!
+if %ERRORLEVEL% NEQ 0 (
+    echo [ERROR] Verknuepfung fehlgeschlagen.
     pause
     exit /b 1
 )
 echo.
 
-echo [2/6] Enabling APIs...
-gcloud services enable cloudbuild.googleapis.com artifactregistry.googleapis.com run.googleapis.com storage.googleapis.com secretmanager.googleapis.com
+echo [3/8] Enabling APIs (dauert beim ersten Mal ein bis zwei Minuten)...
+REM compute ist dabei, weil Cloud Build in neuen Projekten das
+REM Compute-Standarddienstkonto benutzt -- ohne die API existiert es nicht.
+gcloud services enable ^
+    cloudbuild.googleapis.com ^
+    artifactregistry.googleapis.com ^
+    run.googleapis.com ^
+    storage.googleapis.com ^
+    secretmanager.googleapis.com ^
+    compute.googleapis.com
+if %ERRORLEVEL% NEQ 0 (
+    echo [ERROR] APIs konnten nicht aktiviert werden.
+    pause
+    exit /b 1
+)
 echo.
 
-echo [3/6] Creating Artifact Registry repository (skipped if it exists)...
+echo [4/8] Creating Artifact Registry repository...
 gcloud artifacts repositories describe %REPO_NAME% --location=%REGION% >nul 2>&1
 if %ERRORLEVEL% NEQ 0 (
-    gcloud artifacts repositories create %REPO_NAME% --repository-format=docker --location=%REGION% --description="Container images"
+    gcloud artifacts repositories create %REPO_NAME% --repository-format=docker --location=%REGION% --description="wg-tun release webservice images"
 ) else (
     echo   Repository %REPO_NAME% already exists.
 )
 echo.
 
-echo [4/6] Creating storage bucket (skipped if it exists)...
+echo [5/8] Creating storage bucket...
+REM Uniform access und kein oeffentlicher Direktzugriff: Downloads laufen ueber
+REM den Dienst, damit die URL stabil bleibt und der Bucket nicht auflistbar ist.
 gcloud storage buckets describe gs://%BUCKET% >nul 2>&1
 if %ERRORLEVEL% NEQ 0 (
-    REM Uniform access, kein oeffentlicher Direktzugriff: Downloads laufen ueber den Dienst,
-    REM damit die URL stabil bleibt und der Bucket nicht auflistbar ist.
-    gcloud storage buckets create gs://%BUCKET% --location=%REGION% --uniform-bucket-level-access
+    gcloud storage buckets create gs://%BUCKET% --project=%PROJECT_ID% --location=%REGION% --uniform-bucket-level-access
+    if !ERRORLEVEL! NEQ 0 (
+        echo [ERROR] Bucket-Name vergeben. Oben BUCKET aendern.
+        pause
+        exit /b 1
+    )
 ) else (
     echo   Bucket gs://%BUCKET% already exists.
 )
 echo.
 
-echo [5/6] Creating upload token in Secret Manager...
+echo [6/8] Creating runtime service account...
+REM Eigenes Dienstkonto statt des Standardkontos: der Dienst braucht genau zwei
+REM Rechte, und die sollen nicht an einem Konto haengen, das alles darf.
+set RUN_SA=%RUN_SA_NAME%@%PROJECT_ID%.iam.gserviceaccount.com
+gcloud iam service-accounts describe %RUN_SA% >nul 2>&1
+if %ERRORLEVEL% NEQ 0 (
+    gcloud iam service-accounts create %RUN_SA_NAME% --display-name="wg-tun release service"
+) else (
+    echo   Service account already exists.
+)
+echo   Runtime SA: %RUN_SA%
+echo.
+
+echo [7/8] Creating upload token in Secret Manager...
 gcloud secrets describe %TOKEN_SECRET% >nul 2>&1
 if %ERRORLEVEL% NEQ 0 (
-    REM Zufaelliges Token, nirgends im Klartext abgelegt ausser hier einmal auf dem Bildschirm.
-    for /f "delims=" %%T in ('powershell -NoProfile -Command "[Convert]::ToBase64String((1..32 ^| ForEach-Object { Get-Random -Max 256 }))"') do set TOKEN=%%T
+    for /f "delims=" %%T in ('powershell -NoProfile -Command "[Convert]::ToBase64String([byte[]](1..32 ^| ForEach-Object { Get-Random -Max 256 }))"') do set TOKEN=%%T
     echo !TOKEN!| gcloud secrets create %TOKEN_SECRET% --data-file=- --replication-policy=automatic
-    echo.
-    echo   ================================================================
-    echo   UPLOAD TOKEN -- jetzt notieren, es wird nicht wieder angezeigt:
-    echo.
-    echo   !TOKEN!
-    echo.
-    echo   Auf dem Build-Rechner ablegen als wgtun-upload.properties
-    echo   im Projektwurzelverzeichnis:
-    echo       uploadUrl=https://SERVICE-URL
-    echo       uploadToken=!TOKEN!
-    echo   ================================================================
+    set TOKEN_IS_NEW=1
 ) else (
     echo   Secret %TOKEN_SECRET% already exists -- keeping it.
+    set TOKEN_IS_NEW=0
 )
 echo.
 
-echo [6/6] Granting the Cloud Run service account access...
+echo [8/8] Granting permissions...
 for /f "delims=" %%P in ('gcloud projects describe %PROJECT_ID% --format^="value(projectNumber)"') do set PROJECT_NUMBER=%%P
-set RUN_SA=%PROJECT_NUMBER%-compute@developer.gserviceaccount.com
-echo   Service account: %RUN_SA%
+set BUILD_SA=!PROJECT_NUMBER!-compute@developer.gserviceaccount.com
+echo   Build SA:   !BUILD_SA!
 
-gcloud storage buckets add-iam-policy-binding gs://%BUCKET% --member=serviceAccount:%RUN_SA% --role=roles/storage.objectAdmin
-gcloud secrets add-iam-policy-binding %TOKEN_SECRET% --member=serviceAccount:%RUN_SA% --role=roles/secretmanager.secretAccessor
+REM Der Dienst selbst: Objekte im Bucket, und das Token lesen. Sonst nichts.
+gcloud storage buckets add-iam-policy-binding gs://%BUCKET% --member=serviceAccount:%RUN_SA% --role=roles/storage.objectAdmin >nul
+gcloud secrets add-iam-policy-binding %TOKEN_SECRET% --member=serviceAccount:%RUN_SA% --role=roles/secretmanager.secretAccessor >nul
+
+REM Cloud Build: Image schieben, deployen, und dabei als Laufzeitkonto auftreten.
+gcloud projects add-iam-policy-binding %PROJECT_ID% --member=serviceAccount:!BUILD_SA! --role=roles/artifactregistry.writer --condition=None >nul
+gcloud projects add-iam-policy-binding %PROJECT_ID% --member=serviceAccount:!BUILD_SA! --role=roles/run.admin --condition=None >nul
+gcloud projects add-iam-policy-binding %PROJECT_ID% --member=serviceAccount:!BUILD_SA! --role=roles/logging.logWriter --condition=None >nul
+gcloud iam service-accounts add-iam-policy-binding %RUN_SA% --member=serviceAccount:!BUILD_SA! --role=roles/iam.serviceAccountUser >nul
+echo   Done.
 echo.
 
 echo ========================================
 echo Setup complete
 echo ========================================
 echo.
+if "!TOKEN_IS_NEW!"=="1" (
+    echo   ================================================================
+    echo   UPLOAD TOKEN -- jetzt notieren, es wird nicht wieder angezeigt:
+    echo.
+    echo   !TOKEN!
+    echo.
+    echo   ================================================================
+    echo.
+) else (
+    echo   Token unveraendert. Neues erzeugen mit:
+    echo       gcloud secrets versions add %TOKEN_SECRET% --data-file=-
+    echo.
+)
 echo Naechster Schritt: gcloud_build.bat
 echo.
 pause
