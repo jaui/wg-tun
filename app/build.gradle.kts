@@ -251,11 +251,14 @@ tasks.register("uploadRelease") {
     val hash = gitShortHash
     val distDir = rootProject.layout.projectDirectory.dir("dist")
     val url = uploadProperties.getProperty("uploadUrl")?.trimEnd('/')
-    val token = uploadProperties.getProperty("uploadToken")
+    val token = uploadProperties.getProperty("uploadToken")?.trim()
+    // Local, like everywhere else here: a lambda that reads a script-level val captures the
+    // whole script object, which the configuration cache cannot serialise.
+    val credentialsName = uploadPropertiesFile.name
 
     doLast {
         require(!url.isNullOrBlank() && !token.isNullOrBlank()) {
-            "Missing ${uploadPropertiesFile.name}. Create it in the project root with " +
+            "Missing $credentialsName. Create it in the project root with " +
                 "uploadUrl and uploadToken — gcloud_build.bat prints both."
         }
 
