@@ -1,0 +1,9 @@
+# Flask Web Framework
+Flask==3.0.0
+Werkzeug==3.0.1
+
+# Release storage -- Cloud Run's filesystem is ephemeral, so the APKs live in a bucket
+google-cloud-storage==2.18.2
+
+# Production Server
+gunicorn==21.2.0

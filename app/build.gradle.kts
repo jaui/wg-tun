@@ -1,6 +1,9 @@
 // AGP 9 compiles Kotlin itself -- applying org.jetbrains.kotlin.android on top is rejected.
 // Explicit: inside the Gradle Kotlin DSL the `java` extension shadows the java package, so
 // java.util.Properties cannot be referenced by its fully qualified name.
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URI
 import java.util.Properties
 
 plugins {
@@ -214,6 +217,87 @@ tasks.register<Copy>("publishRelease") {
     }
     doLast {
         logger.lifecycle("dist/wg-tun-$version-${hash.get()}-arm64.apk")
+    }
+}
+
+/**
+ * Uploads the published APK to the release webservice: `./gradlew :app:uploadRelease`.
+ *
+ * Credentials come from `wgtun-upload.properties` in the project root, gitignored the same way
+ * `keystore.properties` is — a token in a build file is a token in the history.
+ *
+ * ```
+ * uploadUrl=https://wgtun-releases-....a.run.app
+ * uploadToken=...
+ * ```
+ *
+ * Absent on a fresh clone, in which case the task says so and stops rather than failing somewhere
+ * inside an HTTP call.
+ */
+val uploadPropertiesFile = rootProject.file("wgtun-upload.properties")
+val uploadProperties = Properties().apply {
+    if (uploadPropertiesFile.exists()) {
+        uploadPropertiesFile.inputStream().use { load(it) }
+    }
+}
+
+tasks.register("uploadRelease") {
+    group = "distribution"
+    description = "Uploads the release APK to the wg-tun release webservice."
+    dependsOn("publishRelease")
+
+    val version = APP_VERSION_NAME
+    val versionCode = APP_VERSION_CODE
+    val hash = gitShortHash
+    val distDir = rootProject.layout.projectDirectory.dir("dist")
+    val url = uploadProperties.getProperty("uploadUrl")?.trimEnd('/')
+    val token = uploadProperties.getProperty("uploadToken")
+
+    doLast {
+        require(!url.isNullOrBlank() && !token.isNullOrBlank()) {
+            "Missing ${uploadPropertiesFile.name}. Create it in the project root with " +
+                "uploadUrl and uploadToken — gcloud_build.bat prints both."
+        }
+
+        val name = "wg-tun-$version-${hash.get()}-arm64.apk"
+        val apk = distDir.file(name).asFile
+        require(apk.exists()) { "Not built yet: ${apk.path}" }
+
+        // Multipart by hand rather than a client library: one POST does not justify a
+        // dependency, and the boundary is the only fiddly part.
+        val boundary = "----wgtun${System.currentTimeMillis()}"
+        val body = ByteArrayOutputStream().apply {
+            fun line(s: String) = write("$s\r\n".toByteArray())
+            line("--$boundary")
+            line("Content-Disposition: form-data; name=\"versionCode\"")
+            line("")
+            line("$versionCode")
+            line("--$boundary")
+            line("Content-Disposition: form-data; name=\"apk\"; filename=\"$name\"")
+            line("Content-Type: application/vnd.android.package-archive")
+            line("")
+            write(apk.readBytes())
+            write("\r\n--$boundary--\r\n".toByteArray())
+        }.toByteArray()
+
+        val connection = (URI("$url/upload").toURL().openConnection()
+            as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            setRequestProperty("Authorization", "Bearer $token")
+            setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            connectTimeout = 30_000
+            readTimeout = 300_000
+        }
+        connection.outputStream.use { it.write(body) }
+
+        val code = connection.responseCode
+        val reply = (if (code in 200..299) connection.inputStream else connection.errorStream)
+            ?.bufferedReader()?.readText().orEmpty()
+        check(code in 200..299) { "Upload failed with HTTP $code: $reply" }
+
+        logger.lifecycle("Uploaded $name")
+        logger.lifecycle("$url/current")
     }
 }
 

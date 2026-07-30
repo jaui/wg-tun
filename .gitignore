@@ -35,6 +35,10 @@ keystore.properties
 *.jks
 *.keystore
 
+# Upload credentials for the release webservice. Same reasoning as above: a token in the
+# history is a token anyone with the history can push an APK with.
+wgtun-upload.properties
+
 # Built artefacts staged for hand-off; rebuildable, so not worth versioning.
 dist/
 
