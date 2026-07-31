@@ -323,6 +323,27 @@ tasks.register("uploadRelease") {
 }
 
 /**
+ * Zips R8's mapping file for the release: it goes out alongside the APK.
+ *
+ * Without it a stack trace from a minified build names `kh2.a()` and nothing else. The raw file
+ * is ~40 MB of text and compresses to a fraction of that, which is the only reason to zip it.
+ *
+ * Lands in `build/`, not `dist/` — `dist/` is the Syncthing folder to the phone, which has no use
+ * for a symbol table.
+ */
+val packageReleaseMapping = tasks.register<Zip>("packageReleaseMapping") {
+    group = "distribution"
+    description = "Zips the R8 mapping file for the current release."
+    dependsOn("assembleRelease")
+
+    val version = APP_VERSION_NAME
+
+    from(layout.buildDirectory.file("outputs/mapping/release/mapping.txt"))
+    destinationDirectory.set(layout.buildDirectory.dir("outputs/mapping/release"))
+    archiveFileName.set(gitShortHash.map { "wg-tun-$version-$it-mapping.zip" })
+}
+
+/**
  * Publishes the built APK as a GitHub release: `./gradlew :app:releaseToGithub`.
  *
  * Driven through the `gh` CLI rather than the REST API by hand. Its token lives in the OS
@@ -335,16 +356,20 @@ tasks.register("uploadRelease") {
  * maps forward to the build. Obtainium selects the asset by regex, so no second copy under a
  * version-only name is needed — the same reasoning as in [publishRelease].
  *
- * Re-running for a version that already has a release replaces the asset instead of failing:
+ * Re-running for a version that already has a release replaces the assets instead of failing:
  * rebuilding the same version is a correction, and a correction should not need a new version
  * number to be publishable.
+ *
+ * Two assets go out: the APK, and R8's mapping file from [packageReleaseMapping]. Since the
+ * release build is minified, a stack trace without that file is unreadable — and it has to be
+ * the one from this exact build, because the next build renames everything differently.
  */
 tasks.register("releaseToGithub") {
     group = "distribution"
-    description = "Publishes the release APK as a GitHub release."
+    description = "Publishes the release APK and its R8 mapping as a GitHub release."
     // Inherits the dirty-tree check: a file name that points at the wrong commit would be
     // baked into a public release here, where it is far harder to take back.
-    dependsOn("publishRelease")
+    dependsOn("publishRelease", packageReleaseMapping)
 
     // Locals rather than the script-level vals, for the configuration cache. Same as above.
     val version = APP_VERSION_NAME
@@ -352,12 +377,15 @@ tasks.register("releaseToGithub") {
     val head = gitHeadSha
     val pushed = gitHeadIsPushed
     val distDir = rootProject.layout.projectDirectory.dir("dist")
+    val mappingZip = packageReleaseMapping.flatMap { it.archiveFile }
 
     doLast {
         val tag = "v$version"
         val name = "wg-tun-$version-${hash.get()}-arm64.apk"
         val apk = distDir.file(name).asFile
+        val mapping = mappingZip.get().asFile
         require(apk.exists()) { "Not built yet: ${apk.path}" }
+        require(mapping.exists()) { "Not built yet: ${mapping.path}" }
         check(pushed.get()) {
             "HEAD is not on any remote. Push first — a release pinned to an unpushed commit " +
                 "names something nobody else can fetch."
@@ -376,10 +404,10 @@ tasks.register("releaseToGithub") {
 
         val (exists, _) = gh("release", "view", tag, "--json", "tagName")
         val (code, reply) = if (exists == 0) {
-            gh("release", "upload", tag, apk.path, "--clobber")
+            gh("release", "upload", tag, apk.path, mapping.path, "--clobber")
         } else {
             gh(
-                "release", "create", tag, apk.path,
+                "release", "create", tag, apk.path, mapping.path,
                 "--title", "wg-tun $version",
                 "--target", head.get(),
                 "--generate-notes",
