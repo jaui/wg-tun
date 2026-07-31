@@ -194,6 +194,19 @@ val gitIsDirty = providers.exec {
     commandLine("git", "status", "--porcelain")
 }.standardOutput.asText.map { it.isNotBlank() }
 
+/** The full SHA, for pinning a release to the commit it was built from. */
+val gitHeadSha = providers.exec {
+    commandLine("git", "rev-parse", "HEAD")
+}.standardOutput.asText.map { it.trim() }
+
+/**
+ * Whether HEAD exists on a remote. A release pinned to a commit that was never pushed points
+ * at something nobody but this machine can fetch, which defeats the point of the pinning.
+ */
+val gitHeadIsPushed = providers.exec {
+    commandLine("git", "branch", "--remotes", "--contains", "HEAD")
+}.standardOutput.asText.map { it.contains("origin/") }
+
 tasks.register<Copy>("publishRelease") {
     group = "distribution"
     description = "Copies the signed release APK into dist/, ready for Syncthing."
@@ -301,6 +314,79 @@ tasks.register("uploadRelease") {
 
         logger.lifecycle("Uploaded $name")
         logger.lifecycle("$url/current")
+    }
+}
+
+/**
+ * Publishes the built APK as a GitHub release: `./gradlew :app:releaseToGithub`.
+ *
+ * Driven through the `gh` CLI rather than the REST API by hand. Its token lives in the OS
+ * keyring, so unlike [uploadRelease] this needs no credentials file in the project — there is
+ * nothing here that could be committed by accident. The signing key is not involved either:
+ * `assembleRelease` has already signed the APK locally, and only the finished file goes out.
+ *
+ * The release is pinned to the exact commit that produced it (`--target`) and the asset keeps
+ * the short hash in its name, so an APK in someone's hands maps back to source, and a commit
+ * maps forward to the build. Obtainium selects the asset by regex, so no second copy under a
+ * version-only name is needed — the same reasoning as in [publishRelease].
+ *
+ * Re-running for a version that already has a release replaces the asset instead of failing:
+ * rebuilding the same version is a correction, and a correction should not need a new version
+ * number to be publishable.
+ */
+tasks.register("releaseToGithub") {
+    group = "distribution"
+    description = "Publishes the release APK as a GitHub release."
+    // Inherits the dirty-tree check: a file name that points at the wrong commit would be
+    // baked into a public release here, where it is far harder to take back.
+    dependsOn("publishRelease")
+
+    // Locals rather than the script-level vals, for the configuration cache. Same as above.
+    val version = APP_VERSION_NAME
+    val hash = gitShortHash
+    val head = gitHeadSha
+    val pushed = gitHeadIsPushed
+    val distDir = rootProject.layout.projectDirectory.dir("dist")
+
+    doLast {
+        val tag = "v$version"
+        val name = "wg-tun-$version-${hash.get()}-arm64.apk"
+        val apk = distDir.file(name).asFile
+        require(apk.exists()) { "Not built yet: ${apk.path}" }
+        check(pushed.get()) {
+            "HEAD is not on any remote. Push first — a release pinned to an unpushed commit " +
+                "names something nobody else can fetch."
+        }
+
+        // ProcessBuilder rather than a Gradle exec API: this runs at execution time and stays
+        // out of the way of the configuration cache, the same trade-off uploadRelease makes by
+        // opening its own connection instead of pulling in an HTTP client.
+        fun gh(vararg args: String): Pair<Int, String> {
+            val process = ProcessBuilder(listOf("gh", *args))
+                .redirectErrorStream(true)
+                .start()
+            val output = process.inputStream.bufferedReader().use { it.readText() }.trim()
+            return process.waitFor() to output
+        }
+
+        val (exists, _) = gh("release", "view", tag, "--json", "tagName")
+        val (code, reply) = if (exists == 0) {
+            gh("release", "upload", tag, apk.path, "--clobber")
+        } else {
+            gh(
+                "release", "create", tag, apk.path,
+                "--title", "wg-tun $version",
+                "--target", head.get(),
+                "--generate-notes",
+            )
+        }
+        check(code == 0) {
+            "gh failed with exit $code: $reply\n" +
+                "Is the GitHub CLI installed and authenticated? Check with: gh auth status"
+        }
+
+        logger.lifecycle(if (exists == 0) "Replaced the asset on $tag" else "Created release $tag")
+        logger.lifecycle(reply.lines().last { it.isNotBlank() })
     }
 }
 

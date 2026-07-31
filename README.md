@@ -1,5 +1,11 @@
 # wg-tun
 
+[![Release](https://img.shields.io/github/v/release/jaui/wg-tun?label=release&color=1f6feb)](https://github.com/jaui/wg-tun/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/jaui/wg-tun/total?label=downloads&color=2da44e)](https://github.com/jaui/wg-tun/releases)
+![Android](https://img.shields.io/badge/Android-8.0%2B-3ddc84?logo=android&logoColor=white)
+[![ABI](https://img.shields.io/badge/ABI-arm64--v8a-lightgrey)](#abi-support)
+[![Last commit](https://img.shields.io/github/last-commit/jaui/wg-tun?label=last%20commit)](https://github.com/jaui/wg-tun/commits/main)
+
 Android app that carries WireGuard traffic over [wstunnel](https://github.com/erebe/wstunnel),
 replacing a setup of *wstunnel-cli under Termux + the official WireGuard app* with a single app.
 
@@ -275,6 +281,30 @@ just unsigned, so a fresh clone is not blocked.
 **Keep the keystore.** Android only accepts an update signed with the same key; losing it means
 the app can be reinstalled from scratch but never upgraded in place — taking every stored
 profile with it.
+
+### Releasing
+
+Three tasks in the `distribution` group, each building on the previous one:
+
+```powershell
+.\gradlew.bat :app:publishRelease    # signed APK into dist/, where Syncthing picks it up
+.\gradlew.bat :app:releaseToGithub   # the same file as a GitHub release
+.\gradlew.bat :app:uploadRelease     # the same file to the Cloud Run service (see webservice/)
+```
+
+All three refuse to run on a dirty working tree, because the short hash in the file name would
+then name a commit that does not contain the build.
+
+`releaseToGithub` tags `v<version>` at the exact commit it built and attaches the APK. It needs
+the [GitHub CLI](https://cli.github.com/) authenticated (`gh auth status`) and nothing else —
+the token lives in the OS keyring, so unlike `uploadRelease` there is no credentials file in the
+project. The signing key stays local either way: the APK is signed before any of this runs, and
+only the finished file is uploaded. Re-running for a version that already has a release replaces
+the asset rather than failing.
+
+Since the asset name carries the hash, the download URL changes with every release.
+[Obtainium](https://github.com/ImranR98/Obtainium) handles that by selecting the asset with a
+regex — point it at this repository and use `wg-tun-.*-arm64\.apk`.
 
 ### The wstunnel binary
 
