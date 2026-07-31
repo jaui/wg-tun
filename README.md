@@ -12,10 +12,6 @@ replacing a setup of *wstunnel-cli under Termux + the official WireGuard app* wi
 Useful where UDP is blocked but TCP 443 is not — a guest network, a hotel, a mobile carrier that
 filters. WireGuard's UDP is wrapped in a websocket over TLS and unwrapped on the server.
 
-All four phases of [PLAN_wstunnel_wireguard.md](PLAN_wstunnel_wireguard.md) are implemented.
-[PLAN_modularisierung.md](PLAN_modularisierung.md) records what the code review turned up
-afterwards and what to do about it.
-
 ```
 Other apps
     │
@@ -26,7 +22,7 @@ Other apps
 ┌──────────────── wg-tun (own UID) ────────────────┐
 │                                                  │
 │  wireguard-go ── UDP 127.0.0.1:51820 ──► wstunnel│
-│  (GoBackend)                          (child proc)│
+│  (GoBackend)                         (child proc)│
 │                                             │    │
 └─────────────────────────────────────────────┼────┘
                                               ▼
@@ -430,6 +426,36 @@ network whose uplink looks like the real ceiling (the ~20/2 Mbit/s asymmetry is 
 And a mobile path with a smaller path MTU is exactly where 1420 would start to fragment and 1280
 would pull ahead — this measurement cannot see that. The field is configurable so it can be
 re-measured rather than argued about.
+
+---
+
+## Open questions
+
+| Question | Where it stands |
+|---|---|
+| More ABIs than `arm64-v8a`? | Upstream wstunnel publishes an `android_arm64` build only, so a second ABI means building it first. See [ABI support](#abi-support). |
+| Updating the bundled wstunnel binary | Manual: `tools/fetch-wstunnel.ps1` fetches a named version. Nothing watches upstream for new releases. |
+| A Kotlin wstunnel client instead of the binary | Would save roughly 15 MB of APK, but means reimplementing the JWT path authentication and wstunnel's deviations from RFC 6455. Not attempted. |
+| More than one profile active at once | One today. The question was never settled, because nothing has needed it. |
+| An automated test for `TunnelTileService` | Still manual on purpose — driving system dialogs costs more than the tile is worth. |
+| A coverage target that means something | Only meaningful against the pure logic (`Profile`, `ConfigImporter`, `WgConfigTransformer`, `TunnelOrchestrator`), not against the total, which the Android glue drags down. |
+
+## Deliberately not done
+
+**Separate Gradle modules** (`:data`, `:tunnel`, `:ui`). The tempting version of this — pulling the
+pure logic into a plain JVM library so its coverage is measurable without Robolectric — does not
+work: `com.wireguard.android:tunnel` ships as an **AAR**, and a `java-library` module cannot consume
+one. `WgConfigTransformer` needs `com.wireguard.config.*`, `ConfigImporter` also `backend.Tunnel`,
+and `Profile` and `TunnelOrchestrator` depend on them transitively. A `:core` would therefore be a
+`com.android.library` whose unit tests run exactly where they already run. What was left was tidier
+dependency direction, which does not pay for the build files it costs at this size.
+
+**A separate tunnel-only app** beside the official WireGuard app. It only works if the user enters
+the tunnel app into WireGuard's *excluded applications* by hand, and writing a config into the
+official app is impossible anyway — there is no API for it.
+
+**Screenshot tests.** The existing Compose tests cover behaviour; screenshots would mostly cover
+appearance, and mostly generate maintenance.
 
 ---
 
