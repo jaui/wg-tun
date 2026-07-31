@@ -460,6 +460,7 @@ re-measured rather than argued about.
 | A Kotlin wstunnel client instead of the binary | Would save roughly 15 MB of APK, but means reimplementing the JWT path authentication and wstunnel's deviations from RFC 6455. Not attempted. |
 | More than one profile active at once | One today. The question was never settled, because nothing has needed it. |
 | An automated test for `TunnelTileService` | Still manual on purpose — driving system dialogs costs more than the tile is worth. |
+| Should the service survive being killed? | `onStartCommand` returns `START_NOT_STICKY`, so a tunnel the system kills under memory pressure stays down, silently. `START_STICKY` would need `onStartCommand` to cope with a null intent and decide for itself whether the tunnel was meant to be up. Never settled. |
 | A coverage target that means something | Only meaningful against the pure logic (`Profile`, `ConfigImporter`, `WgConfigTransformer`, `TunnelOrchestrator`), not against the total, which the Android glue drags down. |
 
 ## Deliberately not done
