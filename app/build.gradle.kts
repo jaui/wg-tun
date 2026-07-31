@@ -24,8 +24,8 @@ room {
 val EMULATOR_JNILIBS_DIR = "build/generated/emulatorJniLibs"
 
 /** Bumped here and read by both `defaultConfig` and [publishRelease], so they cannot disagree. */
-val APP_VERSION_CODE = 13
-val APP_VERSION_NAME = "0.7.3"
+val APP_VERSION_CODE = 14
+val APP_VERSION_NAME = "0.7.4"
 
 /**
  * Release signing material, kept out of version control.
@@ -91,7 +91,12 @@ android {
             }
         }
         release {
-            isMinifyEnabled = false
+            // R8 shrinks and obfuscates; without it the DEX keeps every class and method name
+            // Compose and androidx bring along, which is most of the APK. The keep rules in
+            // proguard-rules.pro exist because wireguard-go is reached through JNI, where a
+            // renamed class is a crash at runtime rather than an error at build time.
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfigs.findByName("release")?.let { signingConfig = it }
         }
