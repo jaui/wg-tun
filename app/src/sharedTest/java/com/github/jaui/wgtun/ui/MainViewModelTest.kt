@@ -63,15 +63,15 @@ class MainViewModelTest {
         const val PRIVATE_KEY = "iCFgKn0uJqTMlbCkFPoBSK21QpUEbLm/6NgNjWMLXVM="
         const val PUBLIC_KEY = "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg="
 
-        fun conf(dns: String = "192.168.1.204") = """
+        fun conf(dns: String = "192.168.77.53") = """
             [Interface]
             PrivateKey = $PRIVATE_KEY
-            Address = 10.10.10.2/32
+            Address = 10.44.0.2/32
             DNS = $dns
 
             [Peer]
             PublicKey = $PUBLIC_KEY
-            AllowedIPs = 10.10.10.0/24
+            AllowedIPs = 10.44.0.0/24
             Endpoint = vpn.example.net:51820
         """.trimIndent()
     }
@@ -402,7 +402,7 @@ class MainViewModelTest {
             it.single().wgConfigOriginal.contains("1.1.1.1")
         }.single()
         assertTrue(saved.wgConfigOriginal, saved.wgConfigOriginal.contains("DNS = 1.1.1.1"))
-        assertFalse(saved.wgConfigOriginal, saved.wgConfigOriginal.contains("192.168.1.204"))
+        assertFalse(saved.wgConfigOriginal, saved.wgConfigOriginal.contains("192.168.77.53"))
     }
 
     @Test

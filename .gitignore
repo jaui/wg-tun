@@ -42,6 +42,12 @@ wgtun-upload.properties
 # Built artefacts staged for hand-off; rebuildable, so not worth versioning.
 dist/
 
+# Claude Code. CLAUDE.md and the agent's local settings are working notes about this machine —
+# absolute paths, host names, the odd token pasted in while debugging. None of it is project
+# material, and it is exactly the kind of file that leaks by accident.
+CLAUDE.md
+.claude/
+
 # OS
 Thumbs.db
 .DS_Store

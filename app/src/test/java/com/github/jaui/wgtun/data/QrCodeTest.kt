@@ -39,7 +39,7 @@ class QrCodeTest {
                 wgConfigOriginal = """
                     [Interface]
                     PrivateKey = iCFgKn0uJqTMlbCkFPoBSK21QpUEbLm/6NgNjWMLXVM=
-                    Address = 10.10.10.2/32
+                    Address = 10.44.0.2/32
 
                     [Peer]
                     PublicKey = xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=

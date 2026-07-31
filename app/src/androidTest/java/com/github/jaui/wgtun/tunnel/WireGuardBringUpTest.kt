@@ -61,11 +61,11 @@ class WireGuardBringUpTest {
         return """
             [Interface]
             PrivateKey = ${us.privateKey.toBase64()}
-            Address = 10.10.10.2/32
+            Address = 10.44.0.2/32
 
             [Peer]
             PublicKey = ${them.publicKey.toBase64()}
-            AllowedIPs = 10.10.10.0/24
+            AllowedIPs = 10.44.0.0/24
             Endpoint = example.invalid:51820
         """.trimIndent()
     }

@@ -42,14 +42,14 @@ class TunnelDetailUiTest {
         val CONF = """
             [Interface]
             PrivateKey = $PRIVATE_KEY
-            Address = 10.10.10.2/32
-            DNS = 192.168.1.204
+            Address = 10.44.0.2/32
+            DNS = 192.168.77.53
             MTU = 1280
 
             [Peer]
             PublicKey = $PUBLIC_KEY
             PresharedKey = $PRESHARED_KEY
-            AllowedIPs = 10.10.10.0/24
+            AllowedIPs = 10.44.0.0/24
             Endpoint = vpn.example.net:51820
             PersistentKeepalive = 25
         """.trimIndent()
@@ -96,8 +96,8 @@ class TunnelDetailUiTest {
         // The tunnel name has moved to the transport card; the profile name stays here.
         compose.onNodeWithText("Name").assertIsDisplayed()
         compose.onNodeWithText(PUBLIC_KEY).assertExists()
-        compose.onNodeWithText("10.10.10.2/32").assertExists()
-        compose.onNodeWithText("192.168.1.204").assertExists()
+        compose.onNodeWithText("10.44.0.2/32").assertExists()
+        compose.onNodeWithText("192.168.77.53").assertExists()
         // Twice: the config's own MTU in the Interface card, and the tunnelled one in the
         // wstunnel card -- which is the value that actually applies.
         compose.onAllNodesWithText("1280").assertCountEquals(2)
@@ -148,7 +148,7 @@ class TunnelDetailUiTest {
 
         compose.onNodeWithText("Peer").assertExists()
         compose.onNodeWithText("vpn.example.net:51820").assertExists()
-        compose.onNodeWithText("10.10.10.0/24").assertExists()
+        compose.onNodeWithText("10.44.0.0/24").assertExists()
         compose.onNodeWithText("every 25 s").assertExists()
     }
 

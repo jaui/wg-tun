@@ -46,11 +46,11 @@ class TunnelEditorUiTest {
         val CONF = """
             # my own note
             [Interface]
-            Address = 10.10.10.2/32
+            Address = 10.44.0.2/32
             PrivateKey = $PRIVATE_KEY
 
             [Peer]
-            AllowedIPs = 10.10.10.0/24
+            AllowedIPs = 10.44.0.0/24
             PublicKey = $PUBLIC_KEY
             Endpoint = vpn.example.net:51820
         """.trimIndent()
@@ -86,7 +86,7 @@ class TunnelEditorUiTest {
         show()
 
         compose.onNodeWithTag(TAG_ADDRESSES).assertExists()
-        compose.onNodeWithText("10.10.10.2/32").assertExists()
+        compose.onNodeWithText("10.44.0.2/32").assertExists()
         compose.onNodeWithText(PUBLIC_KEY).assertExists()
         compose.onNodeWithText("vpn.example.net:51820").assertExists()
     }
@@ -118,11 +118,11 @@ class TunnelEditorUiTest {
     fun `editing a field makes the structured form the source of truth`() {
         show()
 
-        compose.onNodeWithTag(TAG_ADDRESSES).performTextReplacement("10.10.10.9/32")
+        compose.onNodeWithTag(TAG_ADDRESSES).performTextReplacement("10.44.0.9/32")
         compose.onNodeWithTag(TAG_SAVE).performClick()
 
         val text = saved!!.toProfile().wgConfigOriginal
-        assertTrue(text, text.contains("Address = 10.10.10.9/32"))
+        assertTrue(text, text.contains("Address = 10.44.0.9/32"))
         // The comment is gone, and that is the documented cost of touching a field.
         assertFalse(text, text.contains("my own note"))
         assertTrue(text, text.contains(PUBLIC_KEY))
@@ -235,7 +235,7 @@ class TunnelEditorUiTest {
         compose.onNodeWithTag(TAG_WG_CONFIG).performScrollTo().performTextReplacement(CONF)
 
         assertNotNull(current().wgForm)
-        assertEquals("10.10.10.2/32", current().wgForm!!.addresses)
+        assertEquals("10.44.0.2/32", current().wgForm!!.addresses)
     }
 
     @Test

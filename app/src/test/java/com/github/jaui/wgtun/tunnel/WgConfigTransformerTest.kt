@@ -20,13 +20,13 @@ class WgConfigTransformerTest {
         val EXPORTED = """
             [Interface]
             PrivateKey = $PRIVATE_KEY
-            Address = 10.10.10.2/32
-            DNS = 192.168.1.204, 192.168.1.200
+            Address = 10.44.0.2/32
+            DNS = 192.168.77.53, 192.168.77.50
 
             [Peer]
             PublicKey = $PUBLIC_KEY
             PresharedKey = $PRESHARED_KEY
-            AllowedIPs = 10.10.10.0/24, 192.168.1.0/24
+            AllowedIPs = 10.44.0.0/24, 192.168.77.0/24
             Endpoint = example.myfritz.net:51820
             PersistentKeepalive = 25
         """.trimIndent()
@@ -63,8 +63,8 @@ class WgConfigTransformerTest {
     @Test
     fun `existing exclusions are kept`() {
         val withExclusion = EXPORTED.replace(
-            "Address = 10.10.10.2/32",
-            "Address = 10.10.10.2/32\nExcludedApplications = com.example.other",
+            "Address = 10.44.0.2/32",
+            "Address = 10.44.0.2/32\nExcludedApplications = com.example.other",
         )
         val excluded = WgConfigTransformer
             .tunnelled(withExclusion, LOCAL_PORT, OWN_PACKAGE)
@@ -79,8 +79,8 @@ class WgConfigTransformerTest {
         // IncludedApplications and ExcludedApplications are mutually exclusive in WireGuard,
         // so with an include list the loop is broken by staying off it.
         val withInclude = EXPORTED.replace(
-            "Address = 10.10.10.2/32",
-            "Address = 10.10.10.2/32\nIncludedApplications = com.example.browser,$OWN_PACKAGE",
+            "Address = 10.44.0.2/32",
+            "Address = 10.44.0.2/32\nIncludedApplications = com.example.browser,$OWN_PACKAGE",
         )
         val result = WgConfigTransformer.tunnelled(withInclude, LOCAL_PORT, OWN_PACKAGE).`interface`
 
@@ -92,8 +92,8 @@ class WgConfigTransformerTest {
     @Test
     fun `listen port is dropped so it cannot collide with the local listener`() {
         val withListenPort = EXPORTED.replace(
-            "Address = 10.10.10.2/32",
-            "Address = 10.10.10.2/32\nListenPort = 51820",
+            "Address = 10.44.0.2/32",
+            "Address = 10.44.0.2/32\nListenPort = 51820",
         )
         val result = WgConfigTransformer.tunnelled(withListenPort, LOCAL_PORT, OWN_PACKAGE)
 
@@ -112,10 +112,10 @@ class WgConfigTransformerTest {
         assertEquals(PRIVATE_KEY, result.`interface`.keyPair.privateKey.toBase64())
         assertEquals(PUBLIC_KEY, result.peers.single().publicKey.toBase64())
         assertEquals(PRESHARED_KEY, result.peers.single().preSharedKey.get().toBase64())
-        assertEquals(setOf("10.10.10.2/32"), result.`interface`.addresses.map { it.toString() }.toSet())
+        assertEquals(setOf("10.44.0.2/32"), result.`interface`.addresses.map { it.toString() }.toSet())
         assertEquals(2, result.`interface`.dnsServers.size)
         assertEquals(
-            setOf("10.10.10.0/24", "192.168.1.0/24"),
+            setOf("10.44.0.0/24", "192.168.77.0/24"),
             result.peers.single().allowedIps.map { it.toString() }.toSet(),
         )
     }

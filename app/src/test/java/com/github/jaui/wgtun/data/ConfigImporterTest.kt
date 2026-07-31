@@ -20,12 +20,12 @@ class ConfigImporterTest {
         fun conf(endpoint: String = "vpn.example.net:51820") = """
             [Interface]
             PrivateKey = $PRIVATE_KEY
-            Address = 10.10.10.2/32
-            DNS = 192.168.1.204
+            Address = 10.44.0.2/32
+            DNS = 192.168.77.53
 
             [Peer]
             PublicKey = $PUBLIC_KEY
-            AllowedIPs = 10.10.10.0/24
+            AllowedIPs = 10.44.0.0/24
             Endpoint = $endpoint
             PersistentKeepalive = 25
         """.trimIndent()

@@ -29,11 +29,11 @@ class ImportUriTest {
     private val conf = """
         [Interface]
         PrivateKey = iCFgKn0uJqTMlbCkFPoBSK21QpUEbLm/6NgNjWMLXVM=
-        Address = 10.10.10.2/32
+        Address = 10.44.0.2/32
 
         [Peer]
         PublicKey = xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=
-        AllowedIPs = 10.10.10.0/24
+        AllowedIPs = 10.44.0.0/24
         Endpoint = vpn.example.net:51820
     """.trimIndent()
 
