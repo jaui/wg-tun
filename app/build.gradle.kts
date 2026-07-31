@@ -1,9 +1,6 @@
 // AGP 9 compiles Kotlin itself -- applying org.jetbrains.kotlin.android on top is rejected.
 // Explicit: inside the Gradle Kotlin DSL the `java` extension shadows the java package, so
 // java.util.Properties cannot be referenced by its fully qualified name.
-import java.io.ByteArrayOutputStream
-import java.net.HttpURLConnection
-import java.net.URI
 import java.util.Properties
 
 plugins {
@@ -239,90 +236,6 @@ tasks.register<Copy>("publishRelease") {
 }
 
 /**
- * Uploads the published APK to the release webservice: `./gradlew :app:uploadRelease`.
- *
- * Credentials come from `wgtun-upload.properties` in the project root, gitignored the same way
- * `keystore.properties` is — a token in a build file is a token in the history.
- *
- * ```
- * uploadUrl=https://wgtun-releases-....a.run.app
- * uploadToken=...
- * ```
- *
- * Absent on a fresh clone, in which case the task says so and stops rather than failing somewhere
- * inside an HTTP call.
- */
-val uploadPropertiesFile = rootProject.file("wgtun-upload.properties")
-val uploadProperties = Properties().apply {
-    if (uploadPropertiesFile.exists()) {
-        uploadPropertiesFile.inputStream().use { load(it) }
-    }
-}
-
-tasks.register("uploadRelease") {
-    group = "distribution"
-    description = "Uploads the release APK to the wg-tun release webservice."
-    dependsOn("publishRelease")
-
-    val version = APP_VERSION_NAME
-    val versionCode = APP_VERSION_CODE
-    val hash = gitShortHash
-    val distDir = rootProject.layout.projectDirectory.dir("dist")
-    val url = uploadProperties.getProperty("uploadUrl")?.trimEnd('/')
-    val token = uploadProperties.getProperty("uploadToken")?.trim()
-    // Local, like everywhere else here: a lambda that reads a script-level val captures the
-    // whole script object, which the configuration cache cannot serialise.
-    val credentialsName = uploadPropertiesFile.name
-
-    doLast {
-        require(!url.isNullOrBlank() && !token.isNullOrBlank()) {
-            "Missing $credentialsName. Create it in the project root with " +
-                "uploadUrl and uploadToken — gcloud_build.bat prints both."
-        }
-
-        val name = "wg-tun-$version-${hash.get()}-arm64.apk"
-        val apk = distDir.file(name).asFile
-        require(apk.exists()) { "Not built yet: ${apk.path}" }
-
-        // Multipart by hand rather than a client library: one POST does not justify a
-        // dependency, and the boundary is the only fiddly part.
-        val boundary = "----wgtun${System.currentTimeMillis()}"
-        val body = ByteArrayOutputStream().apply {
-            fun line(s: String) = write("$s\r\n".toByteArray())
-            line("--$boundary")
-            line("Content-Disposition: form-data; name=\"versionCode\"")
-            line("")
-            line("$versionCode")
-            line("--$boundary")
-            line("Content-Disposition: form-data; name=\"apk\"; filename=\"$name\"")
-            line("Content-Type: application/vnd.android.package-archive")
-            line("")
-            write(apk.readBytes())
-            write("\r\n--$boundary--\r\n".toByteArray())
-        }.toByteArray()
-
-        val connection = (URI("$url/upload").toURL().openConnection()
-            as HttpURLConnection).apply {
-            requestMethod = "POST"
-            doOutput = true
-            setRequestProperty("Authorization", "Bearer $token")
-            setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
-            connectTimeout = 30_000
-            readTimeout = 300_000
-        }
-        connection.outputStream.use { it.write(body) }
-
-        val code = connection.responseCode
-        val reply = (if (code in 200..299) connection.inputStream else connection.errorStream)
-            ?.bufferedReader()?.readText().orEmpty()
-        check(code in 200..299) { "Upload failed with HTTP $code: $reply" }
-
-        logger.lifecycle("Uploaded $name")
-        logger.lifecycle("$url/current")
-    }
-}
-
-/**
  * Zips R8's mapping file for the release: it goes out alongside the APK.
  *
  * Without it a stack trace from a minified build names `kh2.a()` and nothing else. The raw file
@@ -347,9 +260,9 @@ val packageReleaseMapping = tasks.register<Zip>("packageReleaseMapping") {
  * Publishes the built APK as a GitHub release: `./gradlew :app:releaseToGithub`.
  *
  * Driven through the `gh` CLI rather than the REST API by hand. Its token lives in the OS
- * keyring, so unlike [uploadRelease] this needs no credentials file in the project — there is
- * nothing here that could be committed by accident. The signing key is not involved either:
- * `assembleRelease` has already signed the APK locally, and only the finished file goes out.
+ * keyring, so nothing here needs a credentials file in the project — there is nothing that
+ * could be committed by accident. The signing key is not involved either: `assembleRelease`
+ * has already signed the APK locally, and only the finished file goes out.
  *
  * The release is pinned to the exact commit that produced it (`--target`) and the asset keeps
  * the short hash in its name, so an APK in someone's hands maps back to source, and a commit
@@ -392,8 +305,7 @@ tasks.register("releaseToGithub") {
         }
 
         // ProcessBuilder rather than a Gradle exec API: this runs at execution time and stays
-        // out of the way of the configuration cache, the same trade-off uploadRelease makes by
-        // opening its own connection instead of pulling in an HTTP client.
+        // out of the way of the configuration cache, which the exec APIs do not.
         fun gh(vararg args: String): Pair<Int, String> {
             val process = ProcessBuilder(listOf("gh", *args))
                 .redirectErrorStream(true)

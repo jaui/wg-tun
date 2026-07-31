@@ -293,15 +293,14 @@ profile with it.
 
 ### Releasing
 
-Tasks in the `distribution` group, each building on the previous one:
+Two tasks in the `distribution` group, the second building on the first:
 
 ```powershell
 .\gradlew.bat :app:publishRelease    # signed APK into dist/, where Syncthing picks it up
 .\gradlew.bat :app:releaseToGithub   # APK plus R8 mapping as a GitHub release
-.\gradlew.bat :app:uploadRelease     # the APK to the Cloud Run service (see webservice/)
 ```
 
-They refuse to run on a dirty working tree, because the short hash in the file name would then
+Both refuse to run on a dirty working tree, because the short hash in the file name would then
 name a commit that does not contain the build.
 
 `releaseToGithub` tags `v<version>` at the exact commit it built and attaches two assets: the APK,
@@ -315,9 +314,9 @@ gh release download v<version> --pattern "*-mapping.zip"
 ```
 
 The task needs the [GitHub CLI](https://cli.github.com/) authenticated (`gh auth status`) and
-nothing else — the token lives in the OS keyring, so unlike `uploadRelease` there is no credentials
-file in the project. The signing key stays local either way: the APK is signed before any of this
-runs, and only finished files are uploaded. Re-running for a version that already has a release
+nothing else — the token lives in the OS keyring, so no credentials file is needed in the project
+at all. The signing key stays local: the APK is signed before any of this runs, and only finished
+files are uploaded. Re-running for a version that already has a release
 replaces the assets rather than failing.
 
 Since the asset name carries the hash, the download URL changes with every release.

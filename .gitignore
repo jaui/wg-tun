@@ -35,8 +35,9 @@ keystore.properties
 *.jks
 *.keystore
 
-# Upload credentials for the release webservice. Same reasoning as above: a token in the
-# history is a token anyone with the history can push an APK with.
+# Leftover credentials for the retired Cloud Run release service. The rule stays even though the
+# service is gone: the file may still be lying around locally, and it is the kind of file that
+# should never be able to slip in.
 wgtun-upload.properties
 
 # Built artefacts staged for hand-off; rebuildable, so not worth versioning.
