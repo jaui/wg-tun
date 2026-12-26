@@ -79,7 +79,7 @@ internal fun WgTunApp(
     val selection by viewModel.selection.collectAsStateWithLifecycle()
     val state by TunnelService.state.collectAsStateWithLifecycle()
     val lastError by TunnelService.lastError.collectAsStateWithLifecycle()
-    val logLines by LogBuffer.snapshot.collectAsStateWithLifecycle()
+    val log by LogBuffer.snapshot.collectAsStateWithLifecycle()
     val statistics by TunnelService.statistics.collectAsStateWithLifecycle()
     val importResult by viewModel.importResult.collectAsStateWithLifecycle()
     val importError by viewModel.importError.collectAsStateWithLifecycle()
@@ -139,8 +139,11 @@ internal fun WgTunApp(
     ) { result ->
         val id = viewModel.takePendingStart()
         when {
-            result.resultCode != Activity.RESULT_OK ->
-                LogBuffer.appendInternal("VPN permission was declined")
+            result.resultCode != Activity.RESULT_OK -> viewModel.report(
+                "Tunnel not started",
+                "VPN permission was not granted. If Android did not even ask, another VPN app is " +
+                    "set to always-on in its VPN settings.",
+            )
             id != null -> TunnelService.start(context, id, restart = true)
             else -> viewModel.report("Tunnel not started", "Switch it on again.")
         }
@@ -265,7 +268,8 @@ internal fun WgTunApp(
         }
 
         is Screen.Log -> LogScreen(
-            lines = logLines,
+            lines = log.lines,
+            firstNumber = log.firstNumber,
             onBack = { viewModel.goBack() },
             onShare = { logSaver.launch("wg-tun-log.txt") },
         )
@@ -276,7 +280,9 @@ internal fun WgTunApp(
             onExportAll = { export(profiles) },
             onOpenLog = { viewModel.navigateTo(Screen.Log) },
             blockOnFailure = blockOnFailure,
-            onBlockOnFailureChange = { scope.launch { settings.setBlockOnFailure(it) } },
+            onBlockOnFailureChange = {
+                viewModel.launchReporting("Setting not changed") { settings.setBlockOnFailure(it) }
+            },
         )
     }
 

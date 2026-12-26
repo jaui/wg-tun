@@ -21,6 +21,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -148,16 +149,42 @@ internal class MainViewModel(
      *         null with [lastValidationError] set when it is not startable.
      */
     suspend fun activate(id: Long): Profile? {
-        val profile = repository.byId(id) ?: return null
-        val problem = profile.validationError()
-        if (problem != null) {
-            _lastValidationError.value = problem
+        try {
+            val profile = repository.byId(id) ?: return null
+            val problem = profile.startProblem()
+            if (problem != null) {
+                _lastValidationError.value = problem
+                return null
+            }
+            _lastValidationError.value = null
+            repository.setActive(id)
+            return profile
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            report("Tunnel not started", reason(e))
             return null
         }
-        _lastValidationError.value = null
-        repository.setActive(id)
-        return profile
     }
+
+    /**
+     * Runs [action] on [scope] and reports what goes wrong in it.
+     *
+     * For everything that touches the database or a file. A full disk is enough to make that
+     * fail, and unhandled it does not just close the app: the tunnel runs in the same process,
+     * so it ends as well and the traffic goes on without it.
+     */
+    fun launchReporting(failure: String, action: suspend () -> Unit): Job = scope.launch {
+        try {
+            action()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            report(failure, reason(e))
+        }
+    }
+
+    private fun reason(e: Exception): String = "Reason: ${(e.message ?: "$e").take(MAX_REASON)}"
 
     private val _lastValidationError = MutableStateFlow<String?>(null)
     val lastValidationError: StateFlow<String?> = _lastValidationError.asStateFlow()
@@ -172,10 +199,10 @@ internal class MainViewModel(
      *        with a configuration nobody can see, and with nothing left to switch it off by.
      */
     fun delete(ids: Set<Long>, stopTunnel: suspend () -> Boolean = { true }) {
-        scope.launch {
+        launchReporting("Not everything was deleted") {
             if (!stopTunnel()) {
                 report("Nothing deleted", "The tunnel could not be stopped. Try again.")
-                return@launch
+                return@launchReporting
             }
             ids.mapNotNull { repository.byId(it) }.forEach { repository.delete(it) }
             clearSelection()
@@ -257,9 +284,9 @@ internal class MainViewModel(
     val exportRequest: StateFlow<ExportRequest?> = _exportRequest.asStateFlow()
 
     private fun prepareExport(ids: List<Long>) {
-        scope.launch {
+        launchReporting("Export failed") {
             val profiles = ids.mapNotNull { repository.byId(it) }
-            if (profiles.isEmpty()) return@launch
+            if (profiles.isEmpty()) return@launchReporting
             // The dialog is another app, during which this one may be recreated or killed.
             savedState[KEY_PENDING_EXPORT] = profiles.map { it.id }.toLongArray()
             _exportRequest.value = profiles.singleOrNull()
@@ -313,7 +340,8 @@ internal class MainViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                report("$what failed", "${e.message ?: e} The file is not usable, try again.")
+                val message = (e.message ?: "$e").take(MAX_REASON)
+                report("$what failed", "$message The file is not usable, try again.")
             }
         }
     }
@@ -352,11 +380,11 @@ internal class MainViewModel(
 
     private fun restoreEditor(editor: Screen.Editor) {
         val saved = savedState.get<Bundle>(KEY_EDITOR)
-        scope.launch {
+        launchReporting("The editor could not be restored") {
             val stored = load(editor.profileId)
             if (stored == null || saved == null) {
                 goBack()
-                return@launch
+                return@launchReporting
             }
             storedForm = stored
             val (form, lost) = EditorState.restore(saved, stored)
@@ -385,8 +413,8 @@ internal class MainViewModel(
      * edit gets written back over a fresh one.
      */
     fun openEditor(id: Long) {
-        scope.launch {
-            storedForm = load(id) ?: return@launch
+        launchReporting("The editor could not be opened") {
+            storedForm = load(id) ?: return@launchReporting
             setEditorForm(storedForm)
             navigateTo(Screen.Editor(id))
         }
@@ -395,14 +423,18 @@ internal class MainViewModel(
     fun updateEditorForm(form: FormState) = setEditorForm(form)
 
     /**
-     * Persists what the editor holds, then — and only then — lands on its detail view.
+     * Persists what the editor holds, then — and only then — lands on its detail view. If that
+     * fails, the editor stays open with everything in it.
+     *
+     * Ignored while an earlier call is still at it: a second tap would store a new profile twice.
      *
      * @param runningProfileId the profile a tunnel is up with, if any. Saving does not touch that
      *        tunnel, so [restartOffer] is raised if this is the one that was edited.
      */
     fun saveEditor(runningProfileId: Long? = null) {
         val form = editorForm.value ?: return
-        scope.launch {
+        if (saving?.isActive == true) return
+        saving = launchReporting("Not saved") {
             val before = repository.byId(form.id)
             val profile = form.toProfile()
             val id = repository.save(profile)
@@ -411,6 +443,8 @@ internal class MainViewModel(
             if (id == runningProfileId && profile != before) _restartOffer.value = id
         }
     }
+
+    private var saving: Job? = null
 
     private val _restartOffer = MutableStateFlow<Long?>(null)
 
@@ -500,30 +534,44 @@ internal class MainViewModel(
     private fun importText(read: () -> ImportResult) {
         _importError.value = null
         scope.launch {
-            runCatching { withContext(io) { read() } }
-                .onFailure { if (it is CancellationException) throw it }
-                .onSuccess { result ->
-                    if (result.usable.isNotEmpty()) saveAll(result.usable)
-                    // Silence only when everything was taken and nothing needs explaining.
-                    if (result.skipped.isNotEmpty() ||
-                        result.usable.size != result.tunnels.size ||
-                        result.usable.any { it.wstunnel?.remarks().orEmpty().isNotEmpty() }
-                    ) {
-                        _importResult.value = result
-                    }
-                    if (result.isEmpty) {
-                        _importError.value = "Nothing importable was found in that file."
-                    }
-                }
-                .onFailure { _importError.value = it.message ?: "Import failed." }
+            val result = try {
+                withContext(io) { read() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // Errors as well: a file that is far too large must not take the tunnel with it.
+                _importError.value = e.message?.take(MAX_REASON) ?: "Import failed."
+                return@launch
+            }
+
+            if (!saveAll(result.usable)) return@launch
+            // Silence only when everything was taken and nothing needs explaining.
+            if (result.skipped.isNotEmpty() ||
+                result.usable.size != result.tunnels.size ||
+                result.usable.any { it.wstunnel?.remarks().orEmpty().isNotEmpty() }
+            ) {
+                _importResult.value = result
+            }
+            if (result.isEmpty) {
+                _importError.value = "Nothing importable was found in that file."
+            }
         }
     }
 
-    private suspend fun saveAll(tunnels: List<ImportedTunnel>) {
-        var lastId = 0L
-        tunnels.forEach { lastId = repository.save(it.toProfile()) }
+    /** @return false if not all of them could be stored, which has then been reported */
+    private suspend fun saveAll(tunnels: List<ImportedTunnel>): Boolean {
+        val ids = mutableListOf<Long>()
+        try {
+            tunnels.forEach { ids += repository.save(it.toProfile()) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            report("Import failed", "${ids.size} of ${tunnels.size} tunnels were saved. ${reason(e)}")
+            return false
+        }
         // A single import is almost always meant to be used right away.
-        if (tunnels.size == 1) navigateTo(Screen.Detail(lastId))
+        ids.singleOrNull()?.let { navigateTo(Screen.Detail(it)) }
+        return true
     }
 
     fun dismissImportResult() {
@@ -550,7 +598,7 @@ internal class MainViewModel(
                 report(
                     "Earlier settings not taken over",
                     "They are still there, and this is tried again the next time the app starts. " +
-                        "Reason: ${e.message}",
+                        reason(e),
                 )
             }
         }
@@ -562,6 +610,9 @@ internal class MainViewModel(
         private const val KEY_EDITOR = "editor"
         private const val KEY_PENDING_START = "pendingStart"
         private const val KEY_PENDING_EXPORT = "pendingExport"
+
+        /** Enough for any sentence, and short of what a parser may quote from a file. */
+        private const val MAX_REASON = 300
 
         /**
          * The name this ViewModel and its saved state go by.

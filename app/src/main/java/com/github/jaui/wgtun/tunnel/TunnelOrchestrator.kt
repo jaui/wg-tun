@@ -33,12 +33,16 @@ interface Transport {
      * Both callbacks belong to the process started by this call and to no other, so a straggler
      * from an earlier process can be told apart from the one that is running now.
      *
-     * @param onProblem something the user has to act on although the process keeps running
+     * @param onProblem something the user has to act on although the process keeps running. Called
+     *        again for as long as it lasts, and with null if it turns out to be over.
+     * @param onRefused the server turns every connection down. The process does not pause
+     *        between its attempts then, so it has to be stopped and started again later.
      * @throws Exception if the process could not be started at all
      */
     suspend fun start(
         profile: Profile,
-        onProblem: (message: String) -> Unit,
+        onProblem: (message: String?) -> Unit,
+        onRefused: (message: String) -> Unit,
         onExit: (exitCode: Int, requested: Boolean) -> Unit,
     )
 
@@ -134,6 +138,24 @@ class TunnelOrchestrator(
          * the tunnel it is measuring.
          */
         const val STATISTICS_INTERVAL_MS = 2_000L
+
+        /**
+         * After how many polls without an answer to say so. Half a minute.
+         *
+         * Polls and not a time on the clock: a phone that slept for an hour has not been waiting
+         * for that hour, and would otherwise report every wake-up as an outage.
+         */
+        const val UNANSWERED_POLLS = 15
+
+        /** How long WireGuard goes on using a session. A handshake older than that is history. */
+        private const val SESSION_MS = 180_000L
+
+        /** For connecting and shaking hands, on top of the pause wstunnel makes in between. */
+        private const val ATTEMPT_MS = 20_000L
+
+        const val NO_ANSWER = "The server does not answer, so nothing gets through. Traffic meant " +
+            "for the tunnel is held back, not sent around it. Check the server and the keys in " +
+            "this profile."
     }
 
     private val _state = MutableStateFlow(TunnelState.IDLE)
@@ -182,8 +204,23 @@ class TunnelOrchestrator(
         var attempt = 0
         var attemptExited = false
 
-        /** When the current process last reported trouble, or null if it has none. */
-        var problemSince: Long? = null
+        /** When trouble was last reported, or null if there is none. */
+        var problemAt: Long? = null
+
+        /** What the server refusing us was reported as, until something gets through again. */
+        var refusal: String? = null
+        var transportUpAt = 0L
+
+        /** Only what arrives after this proves that the server can be reached. */
+        var doubtedAt = 0L
+
+        // As of the last poll of the peer counters, summed up over all peers.
+        var lastHandshake = 0L
+        var lastRx: Long? = null
+        var lastTx: Long? = null
+
+        /** Polls since WireGuard began to call without an answer, or null if it does not. */
+        var unanswered: Int? = null
 
         /** Set before the attempt, not after: a cancelled `up` may have left an interface. */
         var wireGuardTouched = false
@@ -191,6 +228,9 @@ class TunnelOrchestrator(
 
         /** The outcome is decided. Nothing that still happens in this run changes the state. */
         var ending = false
+
+        /** Android took the blocking interface away, possibly before [block] was done with it. */
+        var blockLost = false
 
         val teardown = Mutex()
         var tornDown = false
@@ -206,22 +246,90 @@ class TunnelOrchestrator(
      * on the injected scope would never let `advanceUntilIdle()` finish, so every test of the
      * state machine would hang — and a refresh timer is a display concern anyway, not part of
      * the sequencing this class exists to own.
+     *
+     * It is also where [TunnelState.CONNECTED] comes from, because the counters are the only
+     * evidence there is. So it has to be called every [STATISTICS_INTERVAL_MS] while a tunnel is
+     * up, whether or not anybody looks at the numbers.
      */
     suspend fun currentStatistics(): List<PeerStatistics> {
-        val run = synchronized(lock) { current?.takeIf { it.wireGuardUp } } ?: return emptyList()
+        val run = synchronized(lock) {
+            current?.also { if (!it.ending) expireProblem(it) }?.takeIf { it.wireGuardUp }
+        } ?: return emptyList()
         val statistics = runCatching { wireGuard.statistics() }.getOrDefault(emptyList())
 
-        // A handshake is proof that the transport works after all. wstunnel itself says nothing
-        // when a connection it kept retrying finally succeeds.
         synchronized(lock) {
-            val since = run.problemSince ?: return@synchronized
-            if (current !== run || statistics.none { it.latestHandshakeEpochMillis > since }) {
-                return@synchronized
-            }
-            run.problemSince = null
-            if (!run.ending && _state.value != TunnelState.DEGRADED) _lastError.value = null
+            if (current === run && !run.ending && statistics.isNotEmpty()) judge(run, statistics)
         }
         return statistics
+    }
+
+    /**
+     * Decides from the peer counters whether the server can be reached. Called with [lock] held.
+     *
+     * Everything WireGuard counts as received has been authenticated, so any of it is proof, a
+     * new handshake as much as a byte. Silence proves nothing by itself: without a keepalive and
+     * without traffic WireGuard has no reason to say a word. It only means something once the
+     * device is sending and there is no session the server could be using.
+     */
+    private fun judge(run: Run, statistics: List<PeerStatistics>) {
+        val handshake = statistics.maxOf { it.latestHandshakeEpochMillis }
+        val rx = statistics.sumOf { it.rxBytes }
+        val tx = statistics.sumOf { it.txBytes }
+        val heard = (handshake > run.doubtedAt && handshake != run.lastHandshake) ||
+            run.lastRx?.let { rx > it } == true
+        val hasSession = handshake > 0 && now() - handshake <= SESSION_MS
+        val calling = run.lastTx?.let { tx > it } == true && !hasSession
+        run.lastHandshake = handshake
+        run.lastRx = rx
+        run.lastTx = tx
+        if (_state.value != TunnelState.WG_UP && _state.value != TunnelState.CONNECTED) return
+
+        if (heard) {
+            run.unanswered = null
+            // wstunnel itself says nothing when a connection it kept retrying finally succeeds.
+            run.problemAt = null
+            run.refusal = null
+            run.backoffMs = backoffStartMs
+            _lastError.value = null
+            _state.value = TunnelState.CONNECTED
+        } else if (calling || run.unanswered != null) {
+            val polls = (run.unanswered ?: 0) + 1
+            run.unanswered = polls
+            if (polls < UNANSWERED_POLLS) return
+            _state.value = TunnelState.WG_UP
+            // Whatever is already there is more precise.
+            if (_lastError.value == null) {
+                log("no answer from the server")
+                _lastError.value = NO_ANSWER
+            }
+        }
+    }
+
+    /** What got through so far says nothing about now. Called with [lock] held. */
+    private fun doubt(run: Run) {
+        run.doubtedAt = now()
+        run.lastRx = null
+        run.unanswered = null
+        if (_state.value == TunnelState.CONNECTED) _state.value = TunnelState.WG_UP
+    }
+
+    /**
+     * Drops a problem that has not been reported again for longer than wstunnel waits between two
+     * attempts: the last one must have worked. Called with [lock] held.
+     *
+     * A transport-only profile has no handshake of its own to prove it with.
+     */
+    private fun expireProblem(run: Run) {
+        val since = run.problemAt ?: return
+        val pause = (run.profile?.connectionRetryMaxBackoffSec ?: 0) * 1000L + ATTEMPT_MS
+        if (now() - since > pause) clearProblem(run)
+    }
+
+    private fun clearProblem(run: Run) {
+        run.problemAt = null
+        run.refusal = null
+        // DEGRADED has its own reason on display, which is not over.
+        if (_state.value != TunnelState.DEGRADED) _lastError.value = null
     }
 
     /**
@@ -305,7 +413,11 @@ class TunnelOrchestrator(
      * could otherwise leave an interface behind that nobody owns.
      */
     suspend fun shutdown() {
-        val run = synchronized(lock) { current?.also { it.ending = true } }
+        val run = synchronized(lock) {
+            // Nobody may read "connected" while this is on its way.
+            if (_state.value.isActive) _state.value = TunnelState.STOPPING
+            current?.also { it.ending = true }
+        }
         run?.let { tearDown(it) }
         synchronized(lock) {
             if (current === run && _state.value != TunnelState.FAILED) settleIdle()
@@ -343,7 +455,9 @@ class TunnelOrchestrator(
         }
         if (!stillWanted) return null
 
-        profile.validationError()?.let { reason ->
+        // The config as well, before anything is started: some of what is wrong with one would
+        // otherwise come up as a tunnel that is connected and carries nothing.
+        profile.startProblem()?.let { reason ->
             fail(run, "Profile '${profile.name}' is incomplete: $reason")
             return null
         }
@@ -412,6 +526,7 @@ class TunnelOrchestrator(
         synchronized(lock) {
             if (run.ending) return false
             if (ready && !run.attemptExited && transport.isRunning) {
+                run.transportUpAt = now()
                 _state.value = TunnelState.WS_UP
                 return true
             }
@@ -433,12 +548,13 @@ class TunnelOrchestrator(
     private suspend fun launchTransport(run: Run, profile: Profile): Boolean {
         val attempt = synchronized(lock) {
             run.attemptExited = false
-            run.problemSince = null
+            run.problemAt = null
             ++run.attempt
         }
         transport.start(
             profile,
             onProblem = { message -> onTransportProblem(run, attempt, message) },
+            onRefused = { message -> onTransportRefused(run, attempt, message) },
             onExit = { code, requested -> onTransportExited(run, attempt, code, requested) },
         )
         return transport.awaitReady(readyTimeoutMs)
@@ -461,14 +577,43 @@ class TunnelOrchestrator(
         }
     }
 
-    private fun onTransportProblem(run: Run, attempt: Int, message: String) {
+    private fun onTransportProblem(run: Run, attempt: Int, message: String?) {
         synchronized(lock) {
             if (current !== run || run.ending || attempt != run.attempt) return
             // DEGRADED already has a reason on display, and a more important one.
             if (_state.value == TunnelState.DEGRADED) return
-            log(message)
-            run.problemSince = now()
+            if (message == null) {
+                if (run.problemAt != null) clearProblem(run)
+                return
+            }
+            if (_lastError.value != message) log(message)
+            run.problemAt = now()
             _lastError.value = message
+            doubt(run)
+        }
+    }
+
+    /**
+     * The server answers and says no, usually because the path prefix is wrong.
+     *
+     * wstunnel then tries again without any pause, hundreds of times a second, which costs
+     * battery and data and may get the device locked out. So the process goes, and comes back
+     * with the backoff of an outage. WireGuard stays up meanwhile and holds the traffic.
+     */
+    private fun onTransportRefused(run: Run, attempt: Int, message: String) {
+        synchronized(lock) {
+            if (current !== run || run.ending || attempt != run.attempt) return
+            // Somebody is still waiting for this process. It is not going to stop refusing us, and
+            // this is called again.
+            if (run.restarting || _state.value == TunnelState.STARTING) return
+            log(message)
+            // Not if this is just the next attempt of the same story.
+            if (now() - run.transportUpAt > backoffMaxMs) run.backoffMs = backoffStartMs
+            run.refusal = message
+            run.problemAt = null
+            // The end of this process is ours from here on, and no outage of its own.
+            run.attempt++
+            scheduleRestart(run, message, stopFirst = true)
         }
     }
 
@@ -492,12 +637,17 @@ class TunnelOrchestrator(
      * once wstunnel returns. Tearing the interface down would drop every connection over an
      * outage that is usually momentary.
      */
-    private fun scheduleRestart(run: Run) {
+    private fun scheduleRestart(
+        run: Run,
+        reason: String = "Transport lost, reconnecting...",
+        stopFirst: Boolean = false,
+    ) {
         val profile = run.profile ?: return
-        _lastError.value = "Transport lost, reconnecting..."
+        _lastError.value = reason
         _state.value = TunnelState.DEGRADED
         run.restarting = true
         run.restartJob = scope.launch {
+            if (stopFirst) attempt(Unit) { transport.stop() }
             while (true) {
                 val wait = run.backoffMs
                 log("restarting wstunnel in ${wait / 1000}s")
@@ -511,12 +661,16 @@ class TunnelOrchestrator(
                     if (run.ending) return@launch
                     if (restarted && !run.attemptExited && transport.isRunning) {
                         log("transport is back")
-                        _lastError.value = null
-                        run.backoffMs = backoffStartMs
+                        // A listener is no sign that the server has changed its mind.
+                        _lastError.value = run.refusal
+                        if (run.refusal == null) run.backoffMs = backoffStartMs
+                        else run.problemAt = now()
+                        run.transportUpAt = now()
                         // Together with the state, so that a process dying right after this
                         // finds nobody responsible and schedules the next restart.
                         run.restarting = false
                         _state.value = if (run.wireGuardUp) TunnelState.WG_UP else TunnelState.WS_UP
+                        doubt(run)
                         return@launch
                     }
                 }
@@ -540,7 +694,10 @@ class TunnelOrchestrator(
             if (blockable != null && block(run, blockable, message)) return@launch
             tearDown(run)
             val stillOurs = synchronized(lock) {
-                (current === run && _state.value != TunnelState.STOPPING).also {
+                // Stopped by the user in the meantime, who is told by whoever carries that out.
+                // IDLE if that is already done.
+                val stopped = _state.value == TunnelState.STOPPING || _state.value == TunnelState.IDLE
+                (current === run && !stopped).also {
                     if (it && _state.value != TunnelState.FAILED) settleFailed(run, message)
                 }
             }
@@ -583,6 +740,10 @@ class TunnelOrchestrator(
             }
             synchronized(lock) {
                 if (current !== run || _state.value == TunnelState.STOPPING) return false
+                if (run.blockLost) {
+                    log("the block was removed from outside")
+                    return false
+                }
                 run.wireGuardUp = false
                 _lastError.value = "$message Traffic is blocked until you switch the tunnel off."
                 _state.value = TunnelState.BLOCKED
@@ -593,7 +754,10 @@ class TunnelOrchestrator(
 
     private fun onBlockLost(run: Run) {
         synchronized(lock) {
-            if (current !== run || _state.value != TunnelState.BLOCKED) return
+            if (current !== run) return
+            run.blockLost = true
+            // Not claimed yet, and [block] is not going to any more.
+            if (_state.value != TunnelState.BLOCKED) return
             log("the block was removed from outside")
             settleFailed(run, "Android ended the VPN connection.")
         }

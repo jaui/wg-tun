@@ -69,7 +69,9 @@ data class WgConfigForm(
      * survive it. That is why the editor only calls this once a structured field has actually been
      * changed — an untouched config stays byte-for-byte as it was imported.
      */
-    fun toConfigText(): String {
+    fun toConfigText(): String = toConfig().toWgQuickString()
+
+    private fun toConfig(): Config {
         val interfaceSection = Interface.Builder().apply {
             parsePrivateKey(privateKey.trim())
             if (addresses.isNotBlank()) parseAddresses(addresses)
@@ -96,7 +98,6 @@ data class WgConfigForm(
             .setInterface(interfaceSection)
             .addPeers(built)
             .build()
-            .toWgQuickString()
     }
 
     /** Peers with something in them. An empty card the user added and left blank does not count. */
@@ -125,11 +126,12 @@ data class WgConfigForm(
         firstPeer { it.allowedIps.isBlank() } != null ->
             "${firstPeer { it.allowedIps.isBlank() }} has no allowed IPs, so no traffic would go " +
                 "through the tunnel. For all traffic, enter 0.0.0.0/0, ::/0."
-        !tunnelled && peers.all { it.endpoint.isBlank() } ->
-            "Without wstunnel, at least one peer needs an endpoint to connect to."
         excludedApplications.isNotBlank() && includedApplications.isNotBlank() ->
             "Only one of excluded and included applications can be set."
-        else -> runCatching { toConfigText() }.exceptionOrNull()?.let(WgConfigTransformer::describe)
+        else -> runCatching { toConfig() }.fold(
+            onSuccess = { WgConfigTransformer.trafficProblem(it, tunnelled) },
+            onFailure = WgConfigTransformer::describe,
+        )
     }
 
     /** "Peer 2" for the first peer matching [predicate], numbered as in the editor. */

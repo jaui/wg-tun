@@ -379,4 +379,24 @@ class TunnelDetailUiTest {
         show()
         compose.onNodeWithTag(TAG_DETAIL_STATUS).assertDoesNotExist()
     }
+
+    @Test
+    fun `a peer nothing was sent to yet is not called broken`() {
+        // Without a keepalive there is no handshake before the first packet.
+        show(
+            state = TunnelState.WG_UP,
+            statistics = listOf(PeerStatistics(PUBLIC_KEY, 0, 0, latestHandshakeEpochMillis = 0)),
+        )
+
+        compose.onNodeWithText("never — nothing was sent to this peer yet").assertExists()
+        compose.onNodeWithText("Waiting for the server…").assertExists()
+    }
+
+    @Test
+    fun `credentials in the server URL are not shown`() {
+        show(PROFILE.copy(serverUrl = "wss://me:s3cr3t-pw@vpn.example.net:443"))
+
+        compose.onAllNodesWithText("s3cr3t-pw", substring = true).assertCountEquals(0)
+        compose.onNodeWithText("wss://<hidden>@vpn.example.net:443").assertExists()
+    }
 }

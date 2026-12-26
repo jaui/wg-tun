@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import com.github.jaui.wgtun.MainActivity
 import com.github.jaui.wgtun.R
 import com.github.jaui.wgtun.tunnel.TunnelState
@@ -39,11 +40,14 @@ internal object TunnelNotification {
                 if (tunnelled) "Connecting to the wstunnel server..." else "Connecting..."
             TunnelState.WS_UP -> lastError ?: "Transport up - waiting for the WireGuard app"
             TunnelState.WG_UP -> lastError
+                ?: if (tunnelled) "Waiting for the server to answer through wstunnel"
+                else "Waiting for the server to answer - WireGuard direct"
+            TunnelState.CONNECTED -> lastError
                 ?: if (tunnelled) "Connected - WireGuard running through wstunnel"
                 else "Connected - WireGuard direct, wstunnel bypassed"
             // Only reachable with a transport, so no direct-mode variant is needed: a profile
             // that never started wstunnel has none to lose.
-            TunnelState.DEGRADED -> "Transport lost, reconnecting..."
+            TunnelState.DEGRADED -> lastError ?: "Transport lost, reconnecting..."
             TunnelState.BLOCKED ->
                 lastError ?: "Tunnel failed - traffic is blocked until you switch it off"
             TunnelState.STOPPING -> "Shutting down..."
@@ -82,11 +86,12 @@ internal object TunnelNotification {
         val stopIntent = PendingIntent.getService(
             context,
             1,
-            Intent(context, TunnelService::class.java).setAction(TunnelService.ACTION_STOP),
+            Intent(context, TunnelService::class.java)
+                .setAction(TunnelService.ACTION_STOP_FROM_NOTIFICATION),
             PendingIntent.FLAG_IMMUTABLE,
         )
 
-        return Notification.Builder(context, CHANNEL_ID)
+        val builder = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText(text)
@@ -94,13 +99,32 @@ internal object TunnelNotification {
             .setContentIntent(contentIntent)
             .setOngoing(state.isActive)
             .setOnlyAlertOnce(true)
+        // What is left after a failure is a message. There is nothing to stop any more.
+        if (!state.isActive) return builder.build()
+
+        return builder
             .addAction(
                 Notification.Action.Builder(
                     null as android.graphics.drawable.Icon?,
                     "Stop",
                     stopIntent,
-                ).build()
+                ).apply {
+                    // The lock screen shows this as well, and whoever holds the phone could take
+                    // its traffic out of the tunnel. See [mayStop] for what cannot do this yet.
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        setAuthenticationRequired(true)
+                    }
+                }.build()
             )
             .build()
     }
+
+    /**
+     * Whether the notification's "Stop" may be carried out.
+     *
+     * Since Android 12 the system has the device unlocked first. Before, it passes the tap on
+     * from the lock screen, and it has to be refused here.
+     */
+    fun mayStop(sdk: Int, isDeviceLocked: Boolean): Boolean =
+        sdk >= Build.VERSION_CODES.S || !isDeviceLocked
 }

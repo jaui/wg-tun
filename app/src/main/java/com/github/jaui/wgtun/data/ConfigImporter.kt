@@ -3,7 +3,6 @@ package com.github.jaui.wgtun.data
 import com.github.jaui.wgtun.tunnel.WgConfigTransformer
 import com.github.jaui.wgtun.tunnel.WgTunnel
 import com.wireguard.android.backend.Tunnel
-import com.wireguard.config.BadConfigException
 import com.wireguard.config.Config
 import java.io.BufferedReader
 import java.io.ByteArrayInputStream
@@ -167,7 +166,9 @@ object ConfigImporter {
         return ImportResult(tunnels, skipped)
     }
 
-    private fun readEntry(sourceName: String, text: String): ImportedTunnel {
+    private fun readEntry(sourceName: String, content: String): ImportedTunnel {
+        // Windows puts an invisible mark in front, which makes `[Interface]` an unknown section.
+        val text = content.removePrefix("\uFEFF")
         // The user's own name for it, down to the umlauts. Only without control characters: those
         // would end the line it is written to in an export.
         val fileName = sourceName.filterNot { it.isISOControl() }.trim().ifEmpty { "imported" }
@@ -198,21 +199,21 @@ object ConfigImporter {
         val parsed = runCatching { Config.parse(BufferedReader(StringReader(wireGuard))) }
         val config = parsed.getOrNull()
 
-        val problem = when {
-            parsed.isFailure -> when (val e = parsed.exceptionOrNull()) {
-                is BadConfigException ->
-                    "not a valid WireGuard config: ${WgConfigTransformer.describe(e)}"
-                else -> "could not be read (${e?.message ?: "unknown error"})"
-            }
-            config!!.peers.isEmpty() -> "has no [Peer] section"
-            else -> null
-        }
-
         // A multi-peer config is perfectly valid WireGuard; it just cannot be routed through
         // wstunnel, because the forwarder points one endpoint at the local listener. So it comes
         // in as a direct profile rather than being rejected -- refusing it outright would make
         // this app worse than the official one at a case that app handles fine.
         val tunnellable = (config?.peers?.size ?: 0) <= 1
+
+        val problem = when {
+            config == null -> "not a valid WireGuard config: " +
+                WgConfigTransformer.describe(parsed.exceptionOrNull()!!)
+            config.peers.isEmpty() -> "has no [Peer] section"
+            else -> WgConfigTransformer.trafficProblem(
+                config,
+                tunnelled = tunnellable && wstunnel?.tunnelEnabled != false,
+            )
+        }
 
         return ImportedTunnel(
             name = name,

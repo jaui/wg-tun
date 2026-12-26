@@ -20,7 +20,7 @@ class TileActionTest {
     }
 
     private val active =
-        listOf(TunnelState.WS_UP, TunnelState.WG_UP, TunnelState.DEGRADED, TunnelState.BLOCKED)
+        TunnelState.entries.filter { it.isActive && !it.isBusy }
 
     @Test
     fun `a running tunnel is stopped`() {

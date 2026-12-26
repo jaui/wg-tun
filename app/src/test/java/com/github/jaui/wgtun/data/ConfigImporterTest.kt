@@ -256,10 +256,71 @@ class ConfigImporterTest {
         }
         assertFalse(remarks[1], "me:pw" in remarks[1])
 
-        val harmless = "# [WSTunnel]\n# Name = own\n# ServerUrl = wss://a.b:443\n\n" + conf()
+        val harmless =
+            "# [WSTunnel]\n# Name = own\n# ServerUrl = wss://a.b:443\n# TlsVerify = true\n\n" + conf()
         assertEquals(
             emptyList<String>(),
             import(zipOf("own.conf" to harmless)).usable.single().wstunnel!!.remarks(),
         )
+    }
+
+    @Test
+    fun `a file without its first line is refused without showing the key`() {
+        val problem = import(conf().substringAfter("[Interface]\n").toByteArray(), "x.conf")
+            .tunnels.single().problem!!
+        assertFalse(problem, PRIVATE_KEY.take(8) in problem)
+    }
+
+    @Test
+    fun `a binary file does not end up in the message`() {
+        val problem = import(ByteArray(3_000_000) { 'q'.code.toByte() }, "x.bin")
+            .tunnels.single().problem!!
+        assertTrue("${problem.length} characters", problem.length < 250)
+    }
+
+    @Test
+    fun `a config nothing would go through is not imported as usable`() {
+        val noRoute = conf().lines().filterNot { it.startsWith("AllowedIPs") }.joinToString("\n")
+        val tunnel = import(noRoute.toByteArray(), "x.conf").tunnels.single()
+        assertFalse(tunnel.isUsable)
+        assertTrue(tunnel.problem, "allowed IPs" in tunnel.problem.orEmpty())
+
+        val direct = "# [WSTunnel]\n# Name = x\n# TunnelEnabled = false\n\n" +
+            conf().lines().filterNot { it.startsWith("Endpoint") }.joinToString("\n")
+        assertTrue("endpoint" in import(direct.toByteArray(), "x.conf").tunnels.single().problem!!)
+    }
+
+    @Test
+    fun `a proxy password with a slash in it is kept out of the remarks`() {
+        val block = "# [WSTunnel]\n# Name = x\n# HttpProxy = me:pa/ss@proxy.example:8080\n\n"
+        val remark = import((block + conf()).toByteArray()).usable.single()
+            .wstunnel!!.remarks().single()
+        assertFalse(remark, "pa/ss" in remark)
+        assertTrue(remark, "proxy.example:8080" in remark)
+    }
+
+    @Test
+    fun `a connection without encryption or without a check of the server is pointed out`() {
+        fun remarks(vararg lines: String): List<String> {
+            val block = lines.joinToString("", "# [WSTunnel]\n# Name = x\n", "\n") { "# $it\n" }
+            return import((block + conf()).toByteArray(), "x.conf").usable.single().wstunnel!!.remarks()
+        }
+
+        val plain = remarks("ServerUrl = ws://a.b:80", "TlsVerify = true").single()
+        assertTrue(plain, "without encryption" in plain)
+        // Left out by an export when it is off, and off is what the profile then gets.
+        listOf(remarks("ServerUrl = wss://a.b:443", "TlsVerify = false"), remarks("ServerUrl = wss://a.b:443"))
+            .forEach { assertTrue("$it", "certificate" in it.single()) }
+        assertEquals(emptyList<String>(), remarks("ServerUrl = ws://a.b:80", "TunnelEnabled = false"))
+    }
+
+    @Test
+    fun `a file that starts with a byte order mark is imported`() {
+        val mark = "\uFEFF"
+        val plain = import((mark + conf()).toByteArray(), "x.conf").usable.single()
+        assertEquals(conf(), plain.originalText)
+
+        val block = "# [WSTunnel]\n# Name = marked\n# ServerUrl = wss://a.b:443\n\n"
+        assertEquals("marked", import(zipOf("x.conf" to mark + block + conf())).usable.single().name)
     }
 }

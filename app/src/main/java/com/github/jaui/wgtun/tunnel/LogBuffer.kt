@@ -31,8 +31,16 @@ object LogBuffer {
     private val lines = ArrayDeque<String>(CAPACITY)
     private val timestamp = SimpleDateFormat("HH:mm:ss", Locale.US)
 
-    private val _snapshot = MutableStateFlow<List<String>>(emptyList())
-    val snapshot: StateFlow<List<String>> = _snapshot.asStateFlow()
+    /**
+     * @param firstNumber counts the lines that are gone, so that each one keeps its number. Once
+     *        the buffer is full, that is all that tells new lines from no new lines.
+     */
+    data class Snapshot(val lines: List<String>, val firstNumber: Long)
+
+    private var dropped = 0L
+
+    private val _snapshot = MutableStateFlow(Snapshot(emptyList(), 0))
+    val snapshot: StateFlow<Snapshot> = _snapshot.asStateFlow()
 
     /** Appends a line of process output, dropping the oldest line once [CAPACITY] is reached. */
     fun append(line: String) = add(line, marker = ' ')
@@ -42,16 +50,20 @@ object LogBuffer {
 
     private fun add(line: String, marker: Char) {
         synchronized(lines) {
-            while (lines.size >= CAPACITY) lines.removeFirst()
+            while (lines.size >= CAPACITY) {
+                lines.removeFirst()
+                dropped++
+            }
             lines.addLast("${timestamp.format(Date())} $marker $line")
-            _snapshot.value = lines.toList()
+            _snapshot.value = Snapshot(lines.toList(), dropped)
         }
     }
 
     fun clear() {
         synchronized(lines) {
+            dropped += lines.size
             lines.clear()
-            _snapshot.value = emptyList()
+            _snapshot.value = Snapshot(emptyList(), dropped)
         }
     }
 
@@ -61,5 +73,5 @@ object LogBuffer {
      * Lines keep their ANSI escapes in the buffer so the UI can paint them, but this is the text
      * that ends up in a bug report — where the escapes are noise, not colour.
      */
-    fun asText(): String = _snapshot.value.joinToString("\n") { AnsiCodes.strip(it) }
+    fun asText(): String = _snapshot.value.lines.joinToString("\n") { AnsiCodes.strip(it) }
 }

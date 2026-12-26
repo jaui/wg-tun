@@ -223,4 +223,77 @@ class ProfileTest {
         assertFalse(line, line.contains("me:pw"))
         assertTrue(line, line.endsWith("@example.org:443"))
     }
+
+    // -- credentials that would slip past the log's redaction --------------------------------------
+
+    @Test
+    fun `credentials that end the address early are refused`() {
+        for (secret in listOf("user:pa/ss", "user:pa?ss", "user:pa#ss")) {
+            val url = valid.copy(serverUrl = "wss://$secret@example.org:443").validationError()
+            assertTrue("$url", url!!.contains("server URL") && "pa" !in url.substringAfter("contains"))
+            val proxy = valid.copy(httpProxy = "$secret@proxy:8080").validationError()
+            assertTrue("$proxy", proxy!!.contains("HTTP proxy"))
+            // Not used, so not in the way either.
+            assertNull(
+                valid.copy(
+                    serverUrl = "wss://$secret@example.org:443",
+                    tunnelEnabled = false,
+                    wgConfigOriginal = "[Interface]",
+                ).validationError()
+            )
+        }
+    }
+
+    @Test
+    fun `addresses that work are not refused`() {
+        listOf(
+            "wss://user:pa%2Fss@example.org:443", "wss://user:p@ss@example.org", "wss://[::1]:443/a@b",
+            "wss://example.org/a@b", "wss://example.org:443/a@b", "wss://[2001:db8::1]/a@b",
+        ).forEach { assertNull(it, valid.copy(serverUrl = it).validationError()) }
+    }
+
+    @Test
+    fun `a path prefix that cannot be sent is refused`() {
+        listOf("ab cd", "ab\tcd", "ab?cd", "ab#cd", "ab`cd", "ab<cd").forEach {
+            val problem = valid.copy(pathPrefix = it).validationError()
+            assertTrue("$it: $problem", problem!!.contains("path prefix") && it !in problem)
+        }
+        // Odd, but wstunnel takes them, and a profile that works must go on doing so.
+        listOf("a/b", "a%20b", "a^b", "a|b", "ä", "a=b", "a@b", " ").forEach {
+            assertNull(it, valid.copy(pathPrefix = it).validationError())
+        }
+    }
+
+    @Test
+    fun `a password with a slash is not in the logged command line`() {
+        val line = valid.copy(serverUrl = "wss://user:pa/ss@example.org:443")
+            .toRedactedCommandLine("x")
+        assertFalse(line, "pa/ss" in line || "user:" in line)
+        assertTrue(line, "example.org:443" in line)
+    }
+
+    // -- what a start is refused for ----------------------------------------------------------
+
+    @Test
+    fun `a stored profile nothing would go through can be kept but not started`() {
+        val stored = valid.copy(
+            wgConfigOriginal = """
+                [Interface]
+                PrivateKey = iCFgKn0uJqTMlbCkFPoBSK21QpUEbLm/6NgNjWMLXVM=
+                Address = 10.44.0.2/32
+                [Peer]
+                PublicKey = xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=
+            """.trimIndent(),
+        )
+        assertNull(stored.validationError())
+        assertTrue(stored.startProblem()!!.contains("no allowed IPs"))
+        assertNull(stored.copy(wgConfigOriginal = "").startProblem())
+
+        val routed = stored.wgConfigOriginal + "\nAllowedIPs = 10.44.0.0/24"
+        assertNull(stored.copy(wgConfigOriginal = routed).startProblem())
+        assertTrue(
+            stored.copy(wgConfigOriginal = routed, tunnelEnabled = false)
+                .startProblem()!!.contains("endpoint")
+        )
+    }
 }

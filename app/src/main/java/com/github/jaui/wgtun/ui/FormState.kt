@@ -97,13 +97,16 @@ internal data class FormState(
     }
 
     /** Replaces the raw config text, re-deriving the structured view from it. */
-    fun withRawConfig(text: String): FormState =
-        copy(
-            wgConfig = text,
-            wgForm = WgConfigForm.from(text),
+    fun withRawConfig(text: String): FormState {
+        // Pasted along from a file that Windows has put it in front of. Not visible in the field.
+        val config = text.removePrefix("\uFEFF")
+        return copy(
+            wgConfig = config,
+            wgForm = WgConfigForm.from(config),
             wgFormEdited = false,
             wgConfigEdited = true,
         )
+    }
 
     /** Records an edit to a structured field, which makes [wgForm] the source of truth. */
     fun withWgForm(form: WgConfigForm): FormState = copy(wgForm = form, wgFormEdited = true)
@@ -143,19 +146,7 @@ internal data class FormState(
      */
     fun wgConfigProblem(): String? {
         val text = effectiveWgConfig
-        if (text.isBlank()) return null
-        return runCatching {
-            if (isTunnelled) {
-                WgConfigTransformer.tunnelled(
-                    text,
-                    localPort.toIntOrNull() ?: Profile().localPort,
-                    "x.y.z",
-                    mtu.toIntOrNull() ?: WgConfigTransformer.TUNNELLED_MTU,
-                )
-            } else {
-                WgConfigTransformer.verbatim(text)
-            }
-        }.exceptionOrNull()?.let(WgConfigTransformer::describe)
+        return if (text.isBlank()) null else WgConfigTransformer.problem(text, isTunnelled)
     }
 
     /** Whether routing through wstunnel is even possible, given how many peers there are. */

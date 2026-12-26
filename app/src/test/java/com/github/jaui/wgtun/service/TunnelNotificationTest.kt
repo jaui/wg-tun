@@ -22,7 +22,7 @@ class TunnelNotificationTest {
     fun `a tunnelled connection says so`() {
         assertEquals(
             "Connected - WireGuard running through wstunnel",
-            text(TunnelState.WG_UP, tunnelled = true),
+            text(TunnelState.CONNECTED, tunnelled = true),
         )
     }
 
@@ -30,8 +30,16 @@ class TunnelNotificationTest {
     fun `a direct connection does not claim a transport it never started`() {
         assertEquals(
             "Connected - WireGuard direct, wstunnel bypassed",
-            text(TunnelState.WG_UP, tunnelled = false),
+            text(TunnelState.CONNECTED, tunnelled = false),
         )
+    }
+
+    @Test
+    fun `an interface nobody has answered on is not called connected`() {
+        TunnelState.entries.filter { it != TunnelState.CONNECTED && it != TunnelState.IDLE }.forEach {
+            assertFalse(it.name, "onnected" in text(it, tunnelled = true))
+            assertFalse(it.name, "onnected" in text(it, tunnelled = false))
+        }
     }
 
     @Test
@@ -75,6 +83,7 @@ class TunnelNotificationTest {
     fun `a transport that cannot get through does not read as connected`() {
         assertEquals("certificate", text(TunnelState.WG_UP, error = "certificate"))
         assertEquals("certificate", text(TunnelState.WS_UP, error = "certificate"))
+        assertEquals("refused", text(TunnelState.DEGRADED, error = "refused"))
     }
 
     @Test

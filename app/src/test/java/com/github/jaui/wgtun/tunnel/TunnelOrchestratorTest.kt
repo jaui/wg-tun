@@ -34,7 +34,11 @@ class TunnelOrchestratorTest {
             id = 1,
             name = "Tunnelled",
             serverUrl = "wss://example.test:443",
-            wgConfigOriginal = "[Interface]\nPrivateKey = x\n[Peer]\nPublicKey = y\n",
+            // Throwaway keys: a config has to be a real one to be started.
+            wgConfigOriginal = "[Interface]\n" +
+                "PrivateKey = iCFgKn0uJqTMlbCkFPoBSK21QpUEbLm/6NgNjWMLXVM=\n" +
+                "[Peer]\nPublicKey = xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=\n" +
+                "AllowedIPs = 0.0.0.0/0\nEndpoint = vpn.example.net:51820\n",
         )
 
         /** No WireGuard config: this app only provides the transport. */
@@ -66,7 +70,8 @@ class TunnelOrchestratorTest {
 
         /** One per started process, as the real transport keeps them apart. */
         val exits = mutableListOf<(Int, Boolean) -> Unit>()
-        val problems = mutableListOf<(String) -> Unit>()
+        val problems = mutableListOf<(String?) -> Unit>()
+        val refusals = mutableListOf<(String) -> Unit>()
 
         /** Runs while the listener is awaited, i.e. in the middle of a start. */
         var whileAwaiting: suspend () -> Unit = {}
@@ -82,13 +87,15 @@ class TunnelOrchestratorTest {
 
         override suspend fun start(
             profile: Profile,
-            onProblem: (message: String) -> Unit,
+            onProblem: (message: String?) -> Unit,
+            onRefused: (message: String) -> Unit,
             onExit: (exitCode: Int, requested: Boolean) -> Unit,
         ) {
             recorder.record("transport.start")
             startThrows?.let { throw it }
             exits += onExit
             problems += onProblem
+            refusals += onRefused
             isRunning = true
         }
 
@@ -118,6 +125,8 @@ class TunnelOrchestratorTest {
     ) : WireGuard {
         /** Runs while the interface is being established. */
         var whileComingUp: suspend () -> Unit = {}
+        var whileBlocking: suspend () -> Unit = {}
+        var whileGoingDown: suspend () -> Unit = {}
 
         /** What Android calls when it takes the interface away. */
         var onDown: () -> Unit = {}
@@ -135,6 +144,7 @@ class TunnelOrchestratorTest {
         override suspend fun block(profile: Profile, onDown: () -> Unit) {
             recorder.record("wireGuard.block")
             this.onDown = onDown
+            whileBlocking()
             blockThrows?.let { throw it }
         }
 
@@ -142,6 +152,7 @@ class TunnelOrchestratorTest {
 
         override suspend fun down() {
             recorder.record("wireGuard.down")
+            whileGoingDown()
         }
     }
 
@@ -802,10 +813,267 @@ class TunnelOrchestratorTest {
         assertTrue("blocked" !in f.orchestrator.lastError.value!!)
     }
 
-    private fun peer(handshakeAt: Long) = PeerStatistics(
+    private fun peer(handshakeAt: Long, rx: Long = 0, tx: Long = 0) = PeerStatistics(
         publicKey = "y",
-        rxBytes = 0,
-        txBytes = 0,
+        rxBytes = rx,
+        txBytes = tx,
         latestHandshakeEpochMillis = handshakeAt,
     )
+
+    @Test
+    fun `a block that is lost while it is being set up is not announced`() = runTest {
+        val f = Fixture(this)
+        f.blockOnFailure = true
+        f.wireGuard.upThrows = TunnelException("no route.")
+        // Another VPN app takes over in the very moment the block comes up.
+        f.wireGuard.whileBlocking = { f.wireGuard.onDown() }
+
+        f.orchestrator.start { TUNNELLED }
+        advanceUntilIdle()
+
+        assertEquals(TunnelState.FAILED, f.orchestrator.state.value)
+        assertTrue(f.orchestrator.lastError.value!!.contains("NOT blocked"))
+        assertEquals(true, f.finished)
+        assertEquals("transport.stop", f.calls.last())
+    }
+
+    // -- configs that must not be started ------------------------------------------------------
+
+    @Test
+    fun `a config nothing would go through is refused before anything is started`() = runTest {
+        val f = Fixture(this)
+        f.blockOnFailure = true
+        val noRoute = TUNNELLED.wgConfigOriginal.replace("AllowedIPs = 0.0.0.0/0\n", "")
+
+        f.orchestrator.start { TUNNELLED.copy(wgConfigOriginal = noRoute) }
+        advanceUntilIdle()
+
+        assertEquals(TunnelState.FAILED, f.orchestrator.state.value)
+        assertTrue(f.orchestrator.lastError.value!!.contains("no allowed IPs"))
+        assertTrue("${f.calls}", "transport.start" !in f.calls && "wireGuard.up" !in f.calls)
+    }
+
+    // -- whether anybody answers ----------------------------------------------------------------
+
+    /** One poll of the counters, as the service does it every two seconds. */
+    private suspend fun Fixture.poll(vararg peers: PeerStatistics) {
+        clock += TunnelOrchestrator.STATISTICS_INTERVAL_MS
+        wireGuard.peers = peers.toList()
+        orchestrator.currentStatistics()
+    }
+
+    @Test
+    fun `a tunnel only counts as connected once the server has answered`() = runTest {
+        val f = Fixture(this)
+        f.orchestrator.start { TUNNELLED }
+        advanceUntilIdle()
+        assertEquals(TunnelState.WG_UP, f.orchestrator.state.value)
+
+        f.poll(peer(handshakeAt = 0, tx = 148))
+        assertEquals(TunnelState.WG_UP, f.orchestrator.state.value)
+
+        f.poll(peer(handshakeAt = f.clock, rx = 92, tx = 148))
+        assertEquals(TunnelState.CONNECTED, f.orchestrator.state.value)
+        assertNull(f.orchestrator.lastError.value)
+    }
+
+    @Test
+    fun `calls that nobody answers are reported, and the tunnel stays up`() = runTest {
+        val f = Fixture(this)
+        f.orchestrator.start { DIRECT }
+        advanceUntilIdle()
+
+        repeat(20) { f.poll(peer(handshakeAt = 0, tx = 148L * it)) }
+
+        assertEquals(TunnelState.WG_UP, f.orchestrator.state.value)
+        assertEquals(TunnelOrchestrator.NO_ANSWER, f.orchestrator.lastError.value)
+        assertTrue("the traffic would leave the tunnel", "wireGuard.down" !in f.calls)
+
+        f.poll(peer(handshakeAt = f.clock, rx = 92, tx = 5_000))
+        assertEquals(TunnelState.CONNECTED, f.orchestrator.state.value)
+        assertNull(f.orchestrator.lastError.value)
+    }
+
+    @Test
+    fun `a peer without keepalive and without traffic is not taken for an outage`() = runTest {
+        // WireGuard has nothing to send, so it does not even try.
+        val f = Fixture(this)
+        f.orchestrator.start { DIRECT }
+        advanceUntilIdle()
+
+        repeat(500) { f.poll(peer(handshakeAt = 0)) }
+        assertEquals(TunnelState.WG_UP, f.orchestrator.state.value)
+        assertNull(f.orchestrator.lastError.value)
+
+        // The same after a session has run out: hours later nothing is wrong.
+        val last = f.clock
+        f.poll(peer(handshakeAt = last, rx = 92, tx = 148))
+        repeat(500) { f.poll(peer(handshakeAt = last, rx = 92, tx = 148)) }
+        assertEquals(TunnelState.CONNECTED, f.orchestrator.state.value)
+        assertNull(f.orchestrator.lastError.value)
+    }
+
+    @Test
+    fun `a connection that stops answering is no longer called connected`() = runTest {
+        val f = Fixture(this)
+        f.orchestrator.start { TUNNELLED }
+        advanceUntilIdle()
+        val last = f.clock + 1
+        f.poll(peer(handshakeAt = last, rx = 92, tx = 148))
+        assertEquals(TunnelState.CONNECTED, f.orchestrator.state.value)
+
+        // The session is good for three minutes, and half a minute of calling comes on top.
+        var tx = 148L
+        repeat(80) { f.poll(peer(handshakeAt = last, rx = 92, tx = ++tx)) }
+        assertEquals(TunnelState.CONNECTED, f.orchestrator.state.value)
+        repeat(40) { f.poll(peer(handshakeAt = last, rx = 92, tx = ++tx)) }
+
+        assertEquals(TunnelState.WG_UP, f.orchestrator.state.value)
+        assertEquals(TunnelOrchestrator.NO_ANSWER, f.orchestrator.lastError.value)
+    }
+
+    @Test
+    fun `after an outage of the transport the old handshake proves nothing`() = runTest {
+        val f = Fixture(this)
+        f.orchestrator.start { TUNNELLED }
+        advanceUntilIdle()
+        val before = f.clock + 1
+        f.poll(peer(handshakeAt = before, rx = 92))
+        f.transport.die()
+        assertEquals(TunnelState.DEGRADED, f.orchestrator.state.value)
+        f.poll(peer(handshakeAt = before, rx = 92))
+        advanceUntilIdle()
+
+        repeat(3) { f.poll(peer(handshakeAt = before, rx = 92)) }
+        assertEquals(TunnelState.WG_UP, f.orchestrator.state.value)
+
+        // Not only a handshake counts: whatever is received has been authenticated.
+        f.poll(peer(handshakeAt = before, rx = 124))
+        assertEquals(TunnelState.CONNECTED, f.orchestrator.state.value)
+    }
+
+    // -- a server that says no --------------------------------------------------------------------
+
+    @Test
+    fun `a transport that is refused is stopped and comes back with growing pauses`() = runTest {
+        val f = Fixture(this)
+        f.orchestrator.start { TUNNELLED }
+        advanceUntilIdle()
+        f.recorder.calls.clear()
+
+        val pauses = mutableListOf<Long>()
+        repeat(7) {
+            val since = currentTime
+            f.transport.refusals.last()("refused")
+            assertEquals(TunnelState.DEGRADED, f.orchestrator.state.value)
+            assertEquals("refused", f.orchestrator.lastError.value)
+            advanceUntilIdle()
+            pauses += currentTime - since
+            f.clock += pauses.last()
+            // Back, but the server has not changed its mind, and nobody claims it has.
+            assertEquals(TunnelState.WG_UP, f.orchestrator.state.value)
+            assertEquals("refused", f.orchestrator.lastError.value)
+        }
+
+        assertEquals(listOf(2_000L, 4_000L, 8_000L, 16_000L, 32_000L, 60_000L, 60_000L), pauses)
+        assertEquals("transport.stop", f.calls.first())
+        assertTrue("the traffic would leave the tunnel", "wireGuard.down" !in f.calls)
+
+        // An answer ends it, and the next outage starts over.
+        f.poll(peer(handshakeAt = f.clock + 1, rx = 92))
+        assertEquals(TunnelState.CONNECTED, f.orchestrator.state.value)
+        assertNull(f.orchestrator.lastError.value)
+        val since = currentTime
+        f.transport.refusals.last()("refused")
+        advanceUntilIdle()
+        assertEquals(2_000L, currentTime - since)
+    }
+
+    @Test
+    fun `a refusal reported by a process that is already replaced is ignored`() = runTest {
+        val f = Fixture(this)
+        f.orchestrator.start { TUNNELLED }
+        advanceUntilIdle()
+        val old = f.transport.refusals.last()
+        old("refused")
+        old("refused")
+        advanceUntilIdle()
+        f.poll(peer(handshakeAt = f.clock + 1))
+        old("refused")
+
+        assertEquals(TunnelState.CONNECTED, f.orchestrator.state.value)
+        assertEquals(2, f.calls.count { it == "transport.start" })
+    }
+
+    // -- trouble a transport-only profile cannot disprove ---------------------------------------
+
+    @Test
+    fun `a problem that is not reported again is over, without a handshake to prove it`() = runTest {
+        val f = Fixture(this)
+        f.orchestrator.start { TRANSPORT_ONLY }
+        advanceUntilIdle()
+        val report = f.transport.problems.last()
+        report("certificate trouble")
+
+        // wstunnel pauses for up to 30 s between two attempts here, so that alone means nothing.
+        f.clock += 40_000
+        f.orchestrator.currentStatistics()
+        assertEquals("certificate trouble", f.orchestrator.lastError.value)
+        report("certificate trouble")
+        f.clock += 40_000
+        f.orchestrator.currentStatistics()
+        assertEquals("certificate trouble", f.orchestrator.lastError.value)
+
+        f.clock += 20_000
+        f.orchestrator.currentStatistics()
+        assertNull(f.orchestrator.lastError.value)
+        assertEquals(TunnelState.WS_UP, f.orchestrator.state.value)
+    }
+
+    @Test
+    fun `a problem that is reported to be over is gone at once`() = runTest {
+        val f = Fixture(this)
+        f.orchestrator.start { TRANSPORT_ONLY }
+        advanceUntilIdle()
+
+        f.transport.problems.last()("certificate trouble")
+        f.transport.problems.last()(null)
+        assertNull(f.orchestrator.lastError.value)
+    }
+
+    // -- stopping in the middle of a failure ------------------------------------------------------
+
+    @Test
+    fun `a stop while the block is being set up ends as stopped, and is reported once`() = runTest {
+        val f = Fixture(this)
+        val finished = mutableListOf<Boolean>()
+        f.orchestrator.onFinished = { finished += it }
+        f.blockOnFailure = true
+        f.wireGuard.upThrows = TunnelException("no route.")
+        f.wireGuard.whileBlocking = { delay(500) }
+        f.orchestrator.start { TUNNELLED }
+        advanceTimeBy(100)
+        assertEquals("wireGuard.block", f.calls.last())
+
+        f.orchestrator.stop()
+        advanceUntilIdle()
+
+        assertEquals(TunnelState.IDLE, f.orchestrator.state.value)
+        assertEquals(listOf(false), finished)
+        assertTrue("wireGuard.down" in f.calls)
+    }
+
+    @Test
+    fun `nobody reads connected while the service is being shut down`() = runTest {
+        val f = Fixture(this)
+        f.orchestrator.start { TUNNELLED }
+        advanceUntilIdle()
+        val seen = mutableListOf<TunnelState>()
+        f.wireGuard.whileGoingDown = { seen += f.orchestrator.state.value }
+
+        f.orchestrator.shutdown()
+
+        assertEquals(listOf(TunnelState.STOPPING), seen)
+        assertEquals(TunnelState.IDLE, f.orchestrator.state.value)
+    }
 }

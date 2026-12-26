@@ -1,5 +1,6 @@
 package com.github.jaui.wgtun.service
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.Service
@@ -13,6 +14,7 @@ import android.os.Looper
 import android.util.Log
 import com.github.jaui.wgtun.data.AppSettings
 import com.github.jaui.wgtun.data.ProfileRepository
+import com.github.jaui.wgtun.tunnel.LogBuffer
 import com.github.jaui.wgtun.tunnel.PeerStatistics
 import com.github.jaui.wgtun.tunnel.TunnelOrchestrator
 import com.github.jaui.wgtun.tunnel.TunnelState
@@ -29,7 +31,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
+
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -46,6 +48,10 @@ class TunnelService : Service() {
 
         const val ACTION_START = "com.github.jaui.wgtun.action.START"
         const val ACTION_STOP = "com.github.jaui.wgtun.action.STOP"
+
+        /** The same, but anybody can press it who has the phone in their hands. */
+        const val ACTION_STOP_FROM_NOTIFICATION =
+            "com.github.jaui.wgtun.action.STOP_FROM_NOTIFICATION"
 
         /** Which profile to start. Without it, the one marked active is used. */
         private const val EXTRA_PROFILE_ID = "com.github.jaui.wgtun.extra.PROFILE_ID"
@@ -119,6 +125,17 @@ class TunnelService : Service() {
         }
 
         private const val STOP_TIMEOUT_MS = 10_000L
+
+        /** Outlives the service, as what it finishes does. */
+        private val teardown = Teardown()
+
+        /**
+         * The service whose tunnel the flows above are about.
+         *
+         * One that is still coming down behind the back of its successor must not publish over it.
+         */
+        @Volatile
+        private var publisher: TunnelService? = null
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -128,8 +145,14 @@ class TunnelService : Service() {
     /** Constructed lazily — instantiating it loads the wireguard-go native library. */
     private val backend: GoBackend by lazy { GoBackend(this) }
 
-    /** Guards against posting a notification before the service is allowed to be foreground. */
-    @Volatile
+    /**
+     * Held for everything done to the notification, which then always gets the current state. It
+     * is posted from several threads, and used to be left on "Connecting..." by whichever came
+     * last.
+     */
+    private val notificationLock = Any()
+
+    /** Guards against posting a notification while the service is not foreground. */
     private var foregrounded = false
 
     private val mainThread by lazy { Handler(Looper.getMainLooper()) }
@@ -139,11 +162,12 @@ class TunnelService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        publisher = this
         profiles = ProfileRepository(this)
         val settings = AppSettings(this)
         orchestrator = TunnelOrchestrator(
             transport = WstunnelTransport(WstunnelProcess(this)),
-            wireGuard = GoBackendWireGuard(packageName) { backend },
+            wireGuard = GoBackendWireGuard(packageName, GoVpnBackend { backend }),
             scope = scope,
             blockOnFailure = { settings.blockOnFailure.first() },
         ).apply {
@@ -172,20 +196,35 @@ class TunnelService : Service() {
                 restart = intent.getBooleanExtra(EXTRA_RESTART, false),
             )
             ACTION_STOP -> orchestrator.stop()
+            ACTION_STOP_FROM_NOTIFICATION -> stopFromNotification()
             else -> Log.w(TAG, "ignoring intent with action ${intent?.action}")
         }
         return START_NOT_STICKY
+    }
+
+    private fun stopFromNotification() {
+        val isLocked = getSystemService(KeyguardManager::class.java).isDeviceLocked
+        if (TunnelNotification.mayStop(Build.VERSION.SDK_INT, isLocked)) {
+            orchestrator.stop()
+            return
+        }
+        LogBuffer.appendInternal("not stopped from the lock screen, unlock the device first")
+        // Started for nothing but this, if the tunnel had already ended.
+        if (orchestrator.state.value == TunnelState.IDLE) stopSelf(lastStartId)
     }
 
     private fun handleStart(profileId: Long?, restart: Boolean) {
         // Both must happen synchronously in onStartCommand, or Android kills us for not going
         // foreground in time. The orchestrator moves to STARTING before start() returns, which
         // is what the notification below is built from.
-        foregrounded = true
         orchestrator.start(profileId, replace = restart) {
+            teardown.await()
             if (profileId == null) profiles.currentActive() else profiles.byId(profileId)
         }
-        startForegroundCompat(buildNotification(orchestrator.state.value))
+        synchronized(notificationLock) {
+            foregrounded = true
+            startForegroundCompat(buildNotification())
+        }
     }
 
     /**
@@ -200,17 +239,25 @@ class TunnelService : Service() {
             // changes the former without the latter.
             combine(orchestrator.state, orchestrator.lastError) { state, _ -> state }
                 .collect { next ->
-                    _state.value = next
-                    if (foregrounded && next != TunnelState.IDLE) {
-                        getSystemService(NotificationManager::class.java)
-                            .notify(NOTIFICATION_ID, buildNotification(next))
-                    }
+                    publish { _state.value = next }
+                    updateNotification()
                 }
         }
-        scope.launch { orchestrator.runningProfileId.collect { _runningProfileId.value = it } }
-        scope.launch { orchestrator.lastError.collect { _lastError.value = it } }
-        scope.launch { orchestrator.activeProfileName.collect { _activeProfileName.value = it } }
+        scope.launch { orchestrator.runningProfileId.collect { publish { _runningProfileId.value = it } } }
+        scope.launch { orchestrator.lastError.collect { publish { _lastError.value = it } } }
+        scope.launch { orchestrator.activeProfileName.collect { publish { _activeProfileName.value = it } } }
         pollStatistics()
+    }
+
+    private inline fun publish(write: () -> Unit) {
+        if (publisher === this) write()
+    }
+
+    private fun updateNotification() = synchronized(notificationLock) {
+        if (foregrounded && orchestrator.state.value != TunnelState.IDLE) {
+            getSystemService(NotificationManager::class.java)
+                .notify(NOTIFICATION_ID, buildNotification())
+        }
     }
 
     /**
@@ -221,54 +268,64 @@ class TunnelService : Service() {
      * every test of the state machine. And a refresh timer is a display concern — the orchestrator
      * owns sequencing, not how often somebody wants to look at the result.
      *
-     * Runs whether or not the detail screen is open. A UAPI read over a local socket every two
-     * seconds costs far less than knowing whether anybody is watching would.
+     * Runs whether or not the detail screen is open: this is also what tells whether the server
+     * has answered at all, and the notification says so. A UAPI read over a local socket every two
+     * seconds costs next to nothing.
      */
     private fun pollStatistics() {
         scope.launch {
             while (true) {
-                _statistics.value =
-                    if (orchestrator.state.value == TunnelState.WG_UP ||
-                        orchestrator.state.value == TunnelState.DEGRADED
-                    ) {
-                        orchestrator.currentStatistics()
-                    } else {
-                        emptyList()
-                    }
+                val next =
+                    if (orchestrator.state.value.isActive) orchestrator.currentStatistics()
+                    else emptyList()
+                publish { _statistics.value = next }
                 delay(TunnelOrchestrator.STATISTICS_INTERVAL_MS)
             }
         }
     }
 
     private fun stopForegroundAndSelf(keepNotification: Boolean = false) {
-        // Detach rather than remove on failure: the notification carries the reason, and tearing
-        // it down with the service would leave a tunnel that silently never came up.
-        stopForeground(if (keepNotification) STOP_FOREGROUND_DETACH else STOP_FOREGROUND_REMOVE)
-        foregrounded = false
+        synchronized(notificationLock) {
+            // Detach rather than remove on failure: the notification carries the reason, and
+            // tearing it down with the service would leave a tunnel that silently never came up.
+            // Posted once more first, because after this nobody corrects it any more.
+            if (keepNotification) {
+                updateNotification()
+                stopForeground(STOP_FOREGROUND_DETACH)
+            } else {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                // Also the one an earlier service left behind, which is not this one's to remove.
+                getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
+            }
+            foregrounded = false
+        }
         stopSelf(lastStartId)
     }
 
     override fun onDestroy() {
-        // Blocking on purpose: the child process does not die with us, because Android does not
-        // reap it, and cancelling the scope below would abandon a suspended teardown.
-        runBlocking { orchestrator.shutdown() }
-        _state.value = orchestrator.state.value
-        _runningProfileId.value = orchestrator.runningProfileId.value
-        _lastError.value = orchestrator.lastError.value
-        // Explicitly, not via the mirror: cancelling the scope below can outrun the collector,
-        // and stale counters for a tunnel that is gone read as a running one.
-        _statistics.value = emptyList()
-        scope.cancel()
+        // Android has just removed the notification, and it is not to come back.
+        synchronized(notificationLock) { foregrounded = false }
+        teardown.run {
+            orchestrator.shutdown()
+            // Explicitly, not via the mirror: cancelling the scope below can outrun the collector,
+            // and stale counters for a tunnel that is gone read as a running one.
+            publish {
+                _state.value = orchestrator.state.value
+                _runningProfileId.value = orchestrator.runningProfileId.value
+                _lastError.value = orchestrator.lastError.value
+                _statistics.value = emptyList()
+            }
+            if (publisher === this@TunnelService) publisher = null
+            // Not before: it would abandon a suspended teardown.
+            scope.cancel()
+        }
         super.onDestroy()
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // Swiping the app away must not leave the tunnel running invisibly.
-        runBlocking { orchestrator.shutdown() }
-        _state.value = TunnelState.IDLE
-        _runningProfileId.value = null
-        _statistics.value = emptyList()
-        stopSelf()
+        // Swiping the app away must not leave the tunnel running invisibly. The service stays in
+        // the foreground until it is down, and ends the way it does after any other stop.
+        orchestrator.stop()
         super.onTaskRemoved(rootIntent)
     }
 
@@ -287,10 +344,10 @@ class TunnelService : Service() {
     }
 
     /** Whatever the orchestrator currently knows, in notification form. */
-    private fun buildNotification(state: TunnelState): Notification =
+    private fun buildNotification(): Notification =
         TunnelNotification.build(
             context = this,
-            state = state,
+            state = orchestrator.state.value,
             profileName = orchestrator.activeProfileName.value,
             tunnelled = orchestrator.activeProfileTunnelled.value,
             lastError = orchestrator.lastError.value,

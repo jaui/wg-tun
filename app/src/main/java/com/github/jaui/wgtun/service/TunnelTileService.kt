@@ -9,7 +9,9 @@ import android.service.quicksettings.TileService
 import com.github.jaui.wgtun.MainActivity
 import com.github.jaui.wgtun.R
 import com.github.jaui.wgtun.data.ProfileRepository
+import com.github.jaui.wgtun.tunnel.LogBuffer
 import com.github.jaui.wgtun.tunnel.TunnelState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -68,7 +70,7 @@ class TunnelTileService : TileService() {
         scope.launch {
             val action = TileAction.of(
                 state = TunnelService.state.value,
-                managesWireGuard = profiles.currentActive()?.managesWireGuard,
+                managesWireGuard = managesWireGuard(),
                 isLocked = isLocked && isSecure,
                 hasVpnConsent = { VpnService.prepare(this@TunnelTileService) == null },
             )
@@ -81,6 +83,19 @@ class TunnelTileService : TileService() {
                 TileAction.OPEN_APP -> openApp()
             }
         }
+    }
+
+    /**
+     * Null as well if the database cannot be read. Unhandled, that would end the process and the
+     * tunnel with it, just because somebody wanted to switch it off.
+     */
+    private suspend fun managesWireGuard(): Boolean? = try {
+        profiles.currentActive()?.managesWireGuard
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        LogBuffer.appendInternal("the tile could not read the profiles: ${e.message}")
+        null
     }
 
     private fun openApp() {
@@ -121,7 +136,8 @@ class TunnelTileService : TileService() {
                 TunnelState.IDLE -> "Off"
                 TunnelState.STARTING -> "Connecting"
                 TunnelState.WS_UP -> "Transport up"
-                TunnelState.WG_UP -> "Connected"
+                TunnelState.WG_UP -> "No answer yet"
+                TunnelState.CONNECTED -> "Connected"
                 TunnelState.DEGRADED -> "Reconnecting"
                 TunnelState.BLOCKED -> "Traffic blocked"
                 TunnelState.STOPPING -> "Stopping"

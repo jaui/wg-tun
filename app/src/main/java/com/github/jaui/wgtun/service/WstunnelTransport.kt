@@ -36,11 +36,12 @@ internal class WstunnelTransport(private val process: WstunnelProcess) : Transpo
 
     override suspend fun start(
         profile: Profile,
-        onProblem: (message: String) -> Unit,
+        onProblem: (message: String?) -> Unit,
+        onRefused: (message: String) -> Unit,
         onExit: (exitCode: Int, requested: Boolean) -> Unit,
     ) = withContext(Dispatchers.IO) {
         awaitFreePort(profile)
-        process.start(profile, onProblem, onExit)
+        process.start(profile, onProblem, onRefused, onExit)
     }
 
     private suspend fun awaitFreePort(profile: Profile) {

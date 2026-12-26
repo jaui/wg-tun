@@ -80,4 +80,27 @@ class FormStateTest {
         assertNull(form.validationError())
         assertTrue(form.toProfile().tunnelEnabled)
     }
+
+    @Test
+    fun `text that nothing would go through is refused like the form`() {
+        val noRoute = ONE_PEER.replace("AllowedIPs = 10.44.0.0/24\n", "")
+        assertTrue("allowed IPs" in FORM.withRawConfig(noRoute).validationError()!!)
+
+        val noEndpoint = ONE_PEER.replace("Endpoint = vpn.example.net:51820\n", "")
+        assertNull(FORM.withRawConfig(noEndpoint).validationError())
+        val direct = FORM.copy(tunnelEnabled = false).withRawConfig(noEndpoint)
+        assertTrue("endpoint" in direct.validationError()!!)
+    }
+
+    @Test
+    fun `text without its first line is refused without showing the key`() {
+        val problem = FORM.withRawConfig(ONE_PEER.substringAfter("[Interface]\n")).validationError()!!
+        assertFalse(problem, PRIVATE_KEY.take(8) in problem)
+    }
+
+    @Test
+    fun `a pasted byte order mark does not make the config invalid`() {
+        val config = "[Interface]\nPrivateKey = iCFgKn0uJqTMlbCkFPoBSK21QpUEbLm/6NgNjWMLXVM=\n"
+        assertEquals(config, FormState().withRawConfig("\uFEFF" + config).wgConfig)
+    }
 }

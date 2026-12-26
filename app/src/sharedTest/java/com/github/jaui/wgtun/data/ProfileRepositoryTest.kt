@@ -203,14 +203,65 @@ class ProfileRepositoryTest {
     }
 
     @Test
-    fun anExistingProfileSuppressesTheMigration() = runTest {
-        insert("Already here")
+    fun aProfileWithTheSameContentSuppressesTheMigration() = runTest {
+        // Stored, but the app was killed before that could be noted.
+        val first = repository.save(Profile(name = "Mine", serverUrl = "wss://old.example.test:443"))
         store.edit { it[LEGACY_SERVER_URL] = "wss://old.example.test:443" }
 
         assertNull(repository.migrateLegacySettingsIfNeeded())
 
         assertEquals("the legacy keys must not be imported on top", 1, db.profiles().count())
         assertEquals(true, store.data.first()[MIGRATED])
+        assertNull(store.data.first()[LEGACY_SERVER_URL])
+        assertEquals(first, activeId())
+    }
+
+    @Test
+    fun oldSettingsThatAreInNoProfileAreKeptNextToWhatIsThere() = runTest {
+        // The migration failed back then but was marked as done, and the user went on without it.
+        val own = repository.save(Profile(name = "Mine", serverUrl = "wss://new.example.test:443"))
+        store.edit {
+            it[MIGRATED] = true
+            it[LEGACY_SERVER_URL] = "wss://old.example.test:443"
+            it[LEGACY_PATH_PREFIX] = "s3cret"
+        }
+
+        assertEquals("s3cret", repository.migrateLegacySettingsIfNeeded()?.pathPrefix)
+        assertEquals(2, db.profiles().count())
+        assertEquals("the tile would start another one", own, activeId())
+        assertNull(store.data.first()[LEGACY_PATH_PREFIX])
+
+        assertNull(repository.migrateLegacySettingsIfNeeded())
+        assertEquals("once is enough", 2, db.profiles().count())
+    }
+
+    @Test
+    fun theSameServerWithAnotherKeyIsNotTheSame() = runTest {
+        repository.save(Profile(name = "Mine", serverUrl = "wss://old.example.test:443"))
+        store.edit {
+            it[LEGACY_SERVER_URL] = "wss://old.example.test:443"
+            it[LEGACY_WG_CONFIG] = "[Interface]\nPrivateKey = x\n"
+        }
+
+        assertEquals(
+            "[Interface]\nPrivateKey = x\n",
+            repository.migrateLegacySettingsIfNeeded()?.wgConfigOriginal,
+        )
+    }
+
+    @Test
+    fun aDeletedMigrationDoesNotComeBackNextToOtherProfiles() = runTest {
+        val imported = insert("Imported")
+        insert("Mine")
+        repository.delete(imported)
+        store.edit {
+            it[MIGRATED] = true
+            it[LEGACY_WG_CONFIG] = "[Interface]\nPrivateKey = x\n"
+        }
+
+        assertNull(repository.migrateLegacySettingsIfNeeded())
+        assertEquals(1, db.profiles().count())
+        assertNull(store.data.first()[LEGACY_WG_CONFIG])
     }
 
     @Test

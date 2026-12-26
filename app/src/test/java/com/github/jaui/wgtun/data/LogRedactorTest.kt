@@ -3,7 +3,9 @@ package com.github.jaui.wgtun.data
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Base64
 
 /** What must not be in a log that gets pasted into a bug report. */
 class LogRedactorTest {
@@ -50,5 +52,77 @@ class LogRedactorTest {
         val line = "INFO a@b /x \"\" wss://vpn.example.net"
         assertEquals(line, LogRedactor(Profile(serverUrl = "wss://vpn.example.net")).redact(line))
         assertNull(LogRedactor.userInfoOf("wss://vpn.example.net/a@b"))
+    }
+
+    // -- spellings that differ from what was typed in ----------------------------------------------
+
+    private fun base64(text: String) = Base64.getEncoder().encodeToString(text.toByteArray())
+
+    /** Lines of every level, in the shapes wstunnel 10.6.2 prints them in. */
+    private fun assertHidden(profile: Profile, secrets: List<String>, vararg lines: String) {
+        val redactor = LogRedactor(profile)
+        for (line in lines) {
+            val out = redactor.redact(line)
+            secrets.forEach { assertFalse("$it is in: $out", it in out) }
+            assertTrue("nothing was hidden in: $out", "<hidden>" in out)
+        }
+    }
+
+    @Test
+    fun `a password with a slash in it is still a password`() {
+        assertEquals("user:pa/ss", LogRedactor.userInfoOf("wss://user:pa/ss@host:443"))
+        assertEquals("user:12/34", LogRedactor.userInfoOf("wss://user:12/34@host:443"))
+        assertEquals("me:a@b/c", LogRedactor.userInfoOf("me:a@b/c@proxy:8080"))
+        assertEquals("wss://<hidden>@host:443", LogRedactor.withoutUserInfo("wss://user:pa/ss@host:443"))
+        assertHidden(
+            Profile(serverUrl = "wss://user:pa/ss@host:443"),
+            listOf("pa/ss", "pa%2Fss"),
+            " INFO connecting to wss://user:pa/ss@host:443",
+            "ERROR invalid value 'wss://user:pa/ss@host:443' for '<ws[s]://wstunnel.server.com[:port]>'",
+            "DEBUG Url { username: \"user\", password: Some(\"pa%2Fss\") }",
+        )
+    }
+
+    @Test
+    fun `an encoded password is hidden after wstunnel has decoded it`() {
+        val decoded = "user:prox@pass"
+        assertHidden(
+            Profile(serverUrl = "wss://h", httpProxy = "user:prox%40pass@proxy:3128"),
+            listOf("prox%40pass", "prox@pass", base64(decoded)),
+            "DEBUG Proxy-Authorization: Basic ${base64(decoded)}",
+            "Proxy-Authorization: Basic ${base64(decoded)}",
+            "TRACE header ${base64(decoded)} sent",
+            "DEBUG http_proxy: Some(Url { password: Some(\"prox%40pass\"), host: ... })",
+            " INFO Connecting to http proxy http://user:prox@pass@proxy:3128",
+        )
+    }
+
+    @Test
+    fun `quotes and backslashes are hidden the way they are printed`() {
+        val password = "p\"w\\x"
+        assertHidden(
+            Profile(serverUrl = "wss://h", httpProxy = "user:$password@proxy:3128"),
+            listOf(password, "p\\\"w\\\\x", "p%22w%5Cx"),
+            "DEBUG password: Some(\"p\\\"w\\\\x\")",
+            "DEBUG password: Some(\"p%22w%5Cx\")",
+            "ERROR invalid value 'user:$password@proxy:3128' for '--http-proxy <USER:PASS@HOST:PORT>'",
+        )
+    }
+
+    @Test
+    fun `an authorization header is hidden whatever it is made of`() {
+        assertHidden(Profile(serverUrl = "wss://h"), listOf("c29tZTpvbmU="), "x: Basic c29tZTpvbmU=")
+    }
+
+    @Test
+    fun `a path prefix wstunnel cannot use is hidden in its complaint`() {
+        assertHidden(
+            Profile(serverUrl = "wss://h", pathPrefix = "ge heim?x"),
+            listOf("ge heim", "ge%20heim"),
+            "ERROR invalid uri. Most likely path_prefix `ge heim?x` contain invalid characters",
+            "DEBUG http_upgrade_path_prefix: \"ge heim?x\"",
+            "DEBUG uri: /ge%20heim%3Fx/events",
+            "TRACE GET /ge heim?x/events HTTP/1.1",
+        )
     }
 }

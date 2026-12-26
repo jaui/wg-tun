@@ -4,9 +4,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -381,5 +384,43 @@ class TunnelEditorUiTest {
         compose.onNodeWithTag(TAG_SERVER_URL).performTextInput("wss://other:443")
 
         assertEquals("wss://other:443", current().serverUrl)
+    }
+
+    /** What is painted, as opposed to what the field holds. */
+    private fun shownIn(tag: String): String =
+        compose.onNodeWithTag(tag).fetchSemanticsNode().config[SemanticsProperties.EditableText].text
+
+    @Test
+    fun `passwords for the proxy and the server are never on screen`() {
+        show(
+            FormState.from(
+                PROFILE.copy(
+                    serverUrl = "wss://me:server-pw@vpn.example.net:443",
+                    httpProxy = "me:proxy-pw@proxy.example:8080",
+                )
+            )
+        )
+
+        val server = shownIn(TAG_SERVER_URL)
+        assertTrue(server, "server-pw" !in server && server.endsWith("@vpn.example.net:443"))
+        val proxy = shownIn(TAG_HTTP_PROXY)
+        assertTrue(proxy, "proxy-pw" !in proxy)
+        // Only what is shown changes, not what is saved.
+        compose.onNodeWithTag(TAG_SAVE).performClick()
+        assertEquals("me:proxy-pw@proxy.example:8080", saved!!.httpProxy)
+        assertEquals("wss://me:server-pw@vpn.example.net:443", saved!!.serverUrl)
+    }
+
+    @Test
+    fun `a check that cannot take place is not shown as switched on`() {
+        show(FormState.from(PROFILE.copy(serverUrl = "ws://vpn.example.net:80", tlsVerify = true)))
+
+        compose.onNodeWithTag(TAG_TLS_VERIFY).assertIsOff().assertIsNotEnabled()
+        compose.onNodeWithText("without encryption", substring = true).assertExists()
+
+        // The choice itself is kept for when there is a certificate again.
+        compose.onNodeWithTag(TAG_SERVER_URL).performTextClearance()
+        compose.onNodeWithTag(TAG_SERVER_URL).performTextInput("wss://vpn.example.net:443")
+        compose.onNodeWithTag(TAG_TLS_VERIFY).assertIsOn().assertIsEnabled()
     }
 }

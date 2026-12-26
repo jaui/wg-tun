@@ -3,15 +3,20 @@ package com.github.jaui.wgtun.ui
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.jaui.wgtun.data.ConfigExporter
 import com.github.jaui.wgtun.data.ImportResult
@@ -271,5 +276,38 @@ class OverlaysAndScreensUiTest {
         compose.onNodeWithText("Done").performClick()
 
         assertTrue(dismissed)
+    }
+
+    @Test
+    fun `the log goes on following once the buffer is full, but not while reading`() {
+        // The new ones wrap, so they need more room than the ones they push out.
+        fun line(number: Int) =
+            "12:00:00   line $number." + if (number >= 1_000) " and more".repeat(40) else ""
+        fun buffer(first: Int) = List(1_000) { line(first + it) }
+        var first by mutableStateOf(0)
+        compose.setContent {
+            LogScreen(lines = buffer(first), onBack = {}, onShare = {}, firstNumber = first.toLong())
+        }
+        compose.onNodeWithText("line 999.", substring = true).assertIsDisplayed()
+
+        // As many lines as before, but other ones.
+        first = 5
+        compose.onNodeWithText("line 1004.", substring = true).assertIsDisplayed()
+
+        compose.onNodeWithTag(TAG_LOG_LINES).performTouchInput { swipeDown(startY = centerY) }
+        compose.onNodeWithTag(TAG_LOG_LINES).performTouchInput { swipeDown(startY = centerY) }
+        compose.waitForIdle()
+        fun visible() = compose.onAllNodesWithText("line ", substring = true).fetchSemanticsNodes()
+            .map { it.config[SemanticsProperties.Text].first().text }
+        val read = visible()
+        first = 10
+        compose.waitForIdle()
+        assertEquals("what is being read moves away", read, visible())
+        compose.onNodeWithText("line 1009.", substring = true).assertDoesNotExist()
+
+        repeat(10) { compose.onNodeWithTag(TAG_LOG_LINES).performTouchInput { swipeUp(startY = centerY) } }
+        compose.onNodeWithText("line 1009.", substring = true).assertIsDisplayed()
+        first = 15
+        compose.onNodeWithText("line 1014.", substring = true).assertIsDisplayed()
     }
 }

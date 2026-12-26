@@ -66,14 +66,15 @@ class WstunnelProcess(private val context: Context) {
 
     /**
      * Starts the process. [onExit] fires on the reader thread once the process has terminated,
-     * with the exit code and whether the termination was requested by us. [onProblem] fires there
-     * too, for trouble that does not end the process.
+     * with the exit code and whether the termination was requested by us. [onProblem] and
+     * [onRefused] fire there too, for trouble that does not end the process — see [Transport].
      *
      * @throws IllegalStateException if the binary is missing or not executable
      */
     fun start(
         config: Profile,
-        onProblem: (message: String) -> Unit = {},
+        onProblem: (message: String?) -> Unit = {},
+        onRefused: (message: String) -> Unit = {},
         onExit: (exitCode: Int, requested: Boolean) -> Unit,
     ) {
         check(!isRunning) { "wstunnel is already running" }
@@ -106,7 +107,7 @@ class WstunnelProcess(private val context: Context) {
         val started = Instance(builder.start(), config)
         current = started
 
-        Thread({ pumpOutput(started, onProblem, onExit) }, "wstunnel-output").apply {
+        Thread({ pumpOutput(started, onProblem, onRefused, onExit) }, "wstunnel-output").apply {
             isDaemon = true
             start()
         }
@@ -114,28 +115,43 @@ class WstunnelProcess(private val context: Context) {
 
     private fun pumpOutput(
         instance: Instance,
-        onProblem: (String) -> Unit,
+        onProblem: (String?) -> Unit,
+        onRefused: (String) -> Unit,
         onExit: (Int, Boolean) -> Unit,
     ) {
         val process = instance.process
         val ready = instance.ready
         val marker = WstunnelOutput.readyMarker(instance.config.proto)
         val redactor = LogRedactor(instance.config)
-        val tlsLoop = TlsLoopDetector().takeIf { WstunnelOutput.watchesTls(instance.config) }
+        val watch = TroubleWatch(instance.config)
+        var isMuted = false
         try {
             BufferedReader(InputStreamReader(process.inputStream)).use { stream ->
                 while (true) {
                     val line = stream.readLine() ?: break
                     // wstunnel stamps every line with an RFC3339 timestamp that LogBuffer would
                     // only repeat; on a phone that redundancy costs half the visible width.
-                    LogBuffer.append(redactor.redact(AnsiCodes.dropLeadingTimestamp(line)))
+                    if (!isMuted) {
+                        LogBuffer.append(redactor.redact(AnsiCodes.dropLeadingTimestamp(line)))
+                    }
                     if (!ready.isCompleted && AnsiCodes.strip(line).contains(marker)) {
                         LogBuffer.appendInternal(
                             "local ${instance.config.proto} listener is coming up"
                         )
                         ready.complete(Unit)
                     }
-                    if (tlsLoop?.isStuck(line) == true) onProblem(TlsLoopDetector.MESSAGE)
+                    when (val trouble = watch.read(line)) {
+                        is Trouble.Problem -> onProblem(trouble.message)
+                        Trouble.Over -> onProblem(null)
+                        is Trouble.Refused -> {
+                            // The same few lines, thousands of times until the process is gone.
+                            // They would push everything else out of the log.
+                            if (!isMuted) LogBuffer.appendInternal("leaving out the rest of its output")
+                            isMuted = true
+                            onRefused(trouble.message)
+                        }
+                        null -> Unit
+                    }
                 }
             }
         } catch (e: Exception) {

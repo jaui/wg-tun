@@ -14,9 +14,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.github.jaui.wgtun.data.LogRedactor
 import com.github.jaui.wgtun.data.Profile
 
 /**
@@ -45,7 +50,12 @@ internal fun WsTunnelDetailCard(profile: Profile, modifier: Modifier = Modifier)
         }
 
         Dimmed(profile.tunnelEnabled) {
-            ReadOnlyField("Server", profile.serverUrl.ifBlank { "not set" })
+            // Without a user name and password in it. Copying it does not hand them out either:
+            // like the path prefix they only leave the app in an export, which has to be confirmed.
+            ReadOnlyField(
+                "Server",
+                LogRedactor.withoutUserInfo(profile.serverUrl).ifBlank { "not set" },
+            )
 
             if (profile.pathPrefix.isNotBlank()) {
                 // Never shown, not even behind a reveal: this is a shared secret whose only use
@@ -63,7 +73,11 @@ internal fun WsTunnelDetailCard(profile: Profile, modifier: Modifier = Modifier)
                 ReadOnlyField("Protocol", profile.proto.name, Modifier.weight(1f))
                 ReadOnlyField(
                     "Verify TLS",
-                    if (profile.tlsVerify) "yes" else "no",
+                    when {
+                        profile.isUnencrypted -> "no TLS (ws://)"
+                        profile.tlsVerify -> "yes"
+                        else -> "no"
+                    },
                     Modifier.weight(1f),
                 )
             }
@@ -136,6 +150,45 @@ private fun TransportOffNotice(text: String) {
     )
 }
 
+/**
+ * A secret that is typed in once and never shown.
+ *
+ * The keyboard type as well as the masking: it keeps the secret out of the keyboard's suggestion
+ * and autocorrect dictionaries.
+ */
+@Composable
+private fun SecretField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    supportingText: String,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    placeholder: String? = null,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = { onValueChange(it.trim()) },
+        label = { Text(label) },
+        placeholder = placeholder?.let { { Text(it) } },
+        supportingText = { Text(supportingText) },
+        singleLine = true,
+        enabled = enabled,
+        visualTransformation = PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        modifier = modifier.fillMaxWidth(),
+    )
+}
+
+/** Shows `wss://user:password@host` with dots in front of the `@`. The rest is no secret. */
+internal object UserInfoMask : VisualTransformation {
+    override fun filter(text: AnnotatedString): TransformedText {
+        val userInfo = LogRedactor.userInfoOf(text.text) ?: return TransformedText(text, OffsetMapping.Identity)
+        val masked = text.text.replaceFirst("$userInfo@", "•".repeat(userInfo.length) + "@")
+        return TransformedText(AnnotatedString(masked), OffsetMapping.Identity)
+    }
+}
+
 /** Material 3's disabled content alpha. */
 private const val DISABLED_ALPHA = 0.38f
 
@@ -187,43 +240,48 @@ internal fun WsTunnelEditorCard(
             )
         }
 
-        TextField(
-            value = form.serverUrl,
-            onValueChange = { onChange(form.copy(serverUrl = it)) },
-            label = "Server URL",
-            placeholder = "wss://example.org:443",
-            enabled = fieldsEnabled,
-            modifier = Modifier.testTag(TAG_SERVER_URL),
-        )
         OutlinedTextField(
-            value = form.pathPrefix,
-            onValueChange = { onChange(form.copy(pathPrefix = it.trim())) },
-            label = { Text("HTTP upgrade path prefix (optional)") },
-            supportingText = {
-                Text(
-                    "Only needed if the server was started with one. A secret: it is part of " +
-                        "every export and QR code."
-                )
-            },
+            value = form.serverUrl,
+            onValueChange = { onChange(form.copy(serverUrl = it.trim())) },
+            label = { Text("Server URL") },
+            placeholder = { Text("wss://example.org:443") },
             singleLine = true,
             enabled = fieldsEnabled,
-            visualTransformation = PasswordVisualTransformation(),
-            // Password keyboard type as well as the masking: it keeps the secret out of the
-            // keyboard's suggestion and autocorrect dictionaries.
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            modifier = Modifier.fillMaxWidth().testTag(TAG_PATH_PREFIX),
+            visualTransformation = UserInfoMask,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Uri,
+                autoCorrectEnabled = false,
+            ),
+            modifier = Modifier.fillMaxWidth().testTag(TAG_SERVER_URL),
+        )
+        SecretField(
+            value = form.pathPrefix,
+            onValueChange = { onChange(form.copy(pathPrefix = it)) },
+            label = "HTTP upgrade path prefix (optional)",
+            supportingText = "Only needed if the server was started with one. A secret: it is " +
+                "part of every export and QR code.",
+            enabled = fieldsEnabled,
+            modifier = Modifier.testTag(TAG_PATH_PREFIX),
         )
 
+        val isUnencrypted = Profile.isUnencrypted(form.serverUrl)
         SwitchRow(
             title = "Verify TLS certificate",
             // "wss://" reads as secure but only means encrypted here, so say what is and is not
             // protected rather than leaving the user to assume.
-            subtitle = "Makes sure this is your server before the path prefix is sent to it. " +
-                "Turn it off only for a server with a self-signed certificate: the tunnel " +
-                "contents stay protected by WireGuard, but anyone in between can then read the " +
-                "path prefix and use your server with it.",
-            checked = form.tlsVerify,
-            enabled = fieldsEnabled,
+            subtitle = if (isUnencrypted) {
+                "Has no effect: ws:// connects without encryption, so there is no certificate. " +
+                    "Anyone in between can read the path prefix and use your server with it. Use " +
+                    "wss:// unless this is a network you trust."
+            } else {
+                "Makes sure this is your server before the path prefix is sent to it. " +
+                    "Turn it off only for a server with a self-signed certificate: the tunnel " +
+                    "contents stay protected by WireGuard, but anyone in between can then read the " +
+                    "path prefix and use your server with it."
+            },
+            // Only shown as off. What was chosen counts again with wss://.
+            checked = form.tlsVerify && !isUnencrypted,
+            enabled = fieldsEnabled && !isUnencrypted,
             onCheckedChange = { onChange(form.copy(tlsVerify = it)) },
             tag = TAG_TLS_VERIFY,
         )
@@ -234,12 +292,14 @@ internal fun WsTunnelEditorCard(
             label = "TLS SNI override (optional)",
             enabled = fieldsEnabled,
         )
-        TextField(
+        SecretField(
             value = form.httpProxy,
             onValueChange = { onChange(form.copy(httpProxy = it)) },
             label = "HTTP proxy (optional)",
             placeholder = "user:pass@host:port",
+            supportingText = "Hidden because it may contain a password.",
             enabled = fieldsEnabled,
+            modifier = Modifier.testTag(TAG_HTTP_PROXY),
         )
 
         HorizontalDivider()

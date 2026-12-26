@@ -1,5 +1,6 @@
 package com.github.jaui.wgtun.tunnel
 
+import com.github.jaui.wgtun.BuildConfig
 import com.wireguard.config.BadConfigException
 import com.wireguard.config.Config
 import org.junit.Assert.assertEquals
@@ -222,5 +223,99 @@ class WgConfigTransformerTest {
             val text = complaint(config)
             assertFalse(text, PRIVATE_KEY.take(20) in text || PRESHARED_KEY.take(20) in text)
         }
+    }
+
+    @Test
+    fun `a config that lost its first line does not have its key quoted`() {
+        // Every line before the first section is reported as an "unknown section".
+        val text = complaint(EXPORTED.substringAfter("[Interface]\n"))
+        assertFalse(text, PRIVATE_KEY.take(8) in text)
+        assertTrue(text, "[Interface]" in text)
+    }
+
+    @Test
+    fun `a key in the wrong place is not quoted either`() {
+        val word = "Abc1".repeat(10)
+        val broken = listOf(
+            EXPORTED.replace("10.44.0.2/32", PRIVATE_KEY),
+            EXPORTED.replace("10.44.0.2/32", "10.44.0.2/$PRIVATE_KEY"),
+            EXPORTED.replace("10.44.0.0/24", PRIVATE_KEY.dropLast(20)),
+            EXPORTED.replace("Address = ", "$word = x\nAddress = "),
+            EXPORTED.replace("[Peer]", "[$PRIVATE_KEY]"),
+            EXPORTED.replace("Address = ", "MTU = $PRIVATE_KEY\nAddress = "),
+        )
+        for (config in broken) {
+            val text = complaint(config)
+            assertFalse(text, PRIVATE_KEY.take(12) in text || word in text)
+        }
+    }
+
+    @Test
+    fun `a complaint stays readable whatever the file is`() {
+        for (junk in listOf("x".repeat(3_000_000), "[" + "y z ".repeat(1_000_000))) {
+            val text = complaint(junk)
+            assertTrue("${text.length} characters", text.length < 200)
+        }
+    }
+
+    @Test
+    fun `an exception from anywhere else is not passed on`() {
+        assertEquals("Invalid config.", WgConfigTransformer.describe(IllegalStateException(PRIVATE_KEY)))
+    }
+
+    // -- configs that would come up and carry nothing -------------------------------------------
+
+    @Test
+    fun `without allowed IPs nothing is started`() {
+        // Android would get no route and the tunnel would report itself as connected.
+        val config = EXPORTED.lines().filterNot { it.startsWith("AllowedIPs") }.joinToString("\n")
+        val starts = listOf(
+            { WgConfigTransformer.tunnelled(config, 51820, OWN_PACKAGE) },
+            { WgConfigTransformer.verbatim(config) },
+            { WgConfigTransformer.blocking(config, OWN_PACKAGE) },
+        )
+        for (start in starts) {
+            val e = assertThrows(IllegalArgumentException::class.java) { start() }
+            assertTrue(e.message, "no allowed IPs" in e.message!!)
+        }
+    }
+
+    @Test
+    fun `without wstunnel there has to be an endpoint on a peer that carries traffic`() {
+        val noEndpoint = EXPORTED.lines().filterNot { it.startsWith("Endpoint") }.joinToString("\n")
+        assertThrows(IllegalArgumentException::class.java) { WgConfigTransformer.verbatim(noEndpoint) }
+        // Through wstunnel it is replaced anyway.
+        assertEquals(1, WgConfigTransformer.tunnelled(noEndpoint, 51820, OWN_PACKAGE).peers.size)
+
+        val useless = noEndpoint + "\n[Peer]\nPublicKey = $PUBLIC_KEY\nEndpoint = b.example:1\n"
+        assertThrows(IllegalArgumentException::class.java) { WgConfigTransformer.verbatim(useless) }
+    }
+
+    @Test
+    fun `a peer that dials in and a tunnel for a few networks are both fine`() {
+        val dialsIn = "$EXPORTED\n[Peer]\nPublicKey = $PUBLIC_KEY\nAllowedIPs = 10.45.0.0/24\n"
+        assertEquals(2, WgConfigTransformer.verbatim(dialsIn).peers.size)
+        // EXPORTED itself routes nothing but 10.44.0.0/24.
+        assertEquals(1, WgConfigTransformer.verbatim(EXPORTED).peers.size)
+    }
+
+    @Test
+    fun `a config for nobody but this app is refused, because it would be for everybody`() {
+        // The debug build has a name of its own.
+        val own = BuildConfig.APPLICATION_ID
+        val only = EXPORTED.replace(
+            "Address = 10.44.0.2/32",
+            "Address = 10.44.0.2/32\nIncludedApplications = $own",
+        )
+        listOf<() -> Any>(
+            { WgConfigTransformer.tunnelled(only, 51820, own) },
+            { WgConfigTransformer.blocking(only, own) },
+        ).forEach { rewrite ->
+            val refusal = runCatching { rewrite() }.exceptionOrNull()
+            assertTrue("$refusal", refusal is UnusableConfigException)
+        }
+        assertTrue("IncludedApplications" in WgConfigTransformer.problem(only, tunnelled = true)!!)
+        // Without wstunnel there is no loop, and nothing is taken off the list.
+        assertEquals(null, WgConfigTransformer.problem(only, tunnelled = false))
     }
 }

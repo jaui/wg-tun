@@ -1,5 +1,6 @@
 package com.github.jaui.wgtun.ui
 
+import android.database.sqlite.SQLiteFullException
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
@@ -9,6 +10,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.jaui.wgtun.data.ConfigExporter
 import com.github.jaui.wgtun.data.Profile
+import com.github.jaui.wgtun.data.ProfileDao
 import com.github.jaui.wgtun.data.ProfileRepository
 import com.github.jaui.wgtun.data.WgTunDatabase
 import kotlinx.coroutines.CompletableDeferred
@@ -801,5 +803,108 @@ class MainViewModelTest {
         val vm = model()
         assertEquals(7L, vm.takePendingStart())
         assertNull(vm.takePendingStart())
+    }
+
+    // -- a database that cannot be written ----------------------------------------------------------
+
+    /** What a full disk does to every write. Unhandled, it takes the process and the tunnel along. */
+    private class FullDao(private val dao: ProfileDao) : ProfileDao by dao {
+        override suspend fun insert(profile: Profile): Long = throw full()
+        override suspend fun update(profile: Profile) = throw full()
+        override suspend fun delete(profile: Profile) = throw full()
+
+        private fun full() = SQLiteFullException("database or disk is full")
+    }
+
+    private fun modelWithFullDisk() =
+        MainViewModel(ProfileRepository(FullDao(db.profiles()), store), savedState, modelScope)
+
+    private suspend fun assertReported(vm: MainViewModel) {
+        val message = await(vm.message) { it != null }!!
+        assertTrue(message.text, "disk is full" in message.text)
+    }
+
+    @Test
+    fun `an import that cannot be stored is reported`() = runTest {
+        val vm = modelWithFullDisk()
+        vm.importText(conf(), "home.conf")
+
+        assertReported(vm)
+        assertEquals(Screen.List, vm.screen.value)
+    }
+
+    @Test
+    fun `an edit that cannot be stored is reported and stays in the editor`() = runTest {
+        val id = repository.save(Profile(name = "home", serverUrl = "wss://a.example"))
+        val vm = modelWithFullDisk()
+        vm.openEditor(id)
+        await(vm.editorForm) { it != null }
+        vm.updateEditorForm(vm.editorForm.value!!.copy(name = "typed"))
+
+        vm.saveEditor()
+
+        assertReported(vm)
+        assertEquals("typed", vm.editorForm.value!!.name)
+        assertEquals(Screen.Editor(id), vm.screen.value)
+    }
+
+    @Test
+    fun `a profile that cannot be deleted is reported`() = runTest {
+        val id = repository.save(Profile(name = "home", serverUrl = "wss://a.example"))
+        val vm = modelWithFullDisk()
+        vm.delete(setOf(id))
+
+        assertReported(vm)
+        assertNotNull(repository.byId(id))
+    }
+
+    @Test
+    fun `saving twice in a row stores a new profile once`() = runTest {
+        // The first write is held up, so that the second tap falls right into it.
+        val gate = CompletableDeferred<Unit>()
+        val slow = object : ProfileDao by db.profiles() {
+            override suspend fun insert(profile: Profile): Long {
+                gate.await()
+                return db.profiles().insert(profile)
+            }
+        }
+        val vm = MainViewModel(ProfileRepository(slow, store), savedState, modelScope)
+        vm.openEditor(Screen.NEW_PROFILE_ID)
+        await(vm.editorForm) { it != null }
+        vm.updateEditorForm(vm.editorForm.value!!.copy(name = "new", serverUrl = "wss://a.example"))
+
+        vm.saveEditor()
+        vm.saveEditor()
+        gate.complete(Unit)
+
+        await(vm.screen) { it is Screen.Detail }
+        assertEquals(1, awaitProfiles(1).size)
+        // Long enough for a second insert, had there been one.
+        withContext(Dispatchers.Default) { kotlinx.coroutines.delay(300) }
+        assertEquals(1, repository.profiles.first().size)
+    }
+
+    @Test
+    fun `a profile nothing would go through is refused at the switch`() = runTest {
+        val noRoute = conf().replace("AllowedIPs = 10.44.0.0/24\n", "")
+        val id = repository.save(
+            Profile(name = "old", serverUrl = "wss://a.example", wgConfigOriginal = noRoute)
+        )
+        val vm = model()
+
+        assertNull(vm.activate(id))
+        assertTrue(vm.lastValidationError.value!!.contains("allowed IPs"))
+        assertNotNull("it is still the user's", repository.byId(id))
+    }
+
+    @Test
+    fun `a server password with a slash in it is not in the saved state`() = runTest {
+        val vm = model()
+        vm.openEditor(Screen.NEW_PROFILE_ID)
+        await(vm.editorForm) { it != null }
+        vm.updateEditorForm(vm.editorForm.value!!.copy(serverUrl = "wss://me:pa/ss@host.example"))
+
+        val bundle = savedState.get<android.os.Bundle>("editor")!!
+        assertFalse(bundle.keySet().any { "pa/ss" in bundle.getString(it).orEmpty() })
     }
 }

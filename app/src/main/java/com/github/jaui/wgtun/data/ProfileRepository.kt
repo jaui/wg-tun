@@ -41,6 +41,11 @@ class ProfileRepository(
         val migrated = booleanPreferencesKey("migrated_to_profiles")
     }
 
+    private companion object {
+        /** Where Room starts counting. */
+        const val FIRST_ID = 1L
+    }
+
     val profiles: Flow<List<Profile>> = dao.observeAll()
 
     val activeProfileId: Flow<Long?> = store.data.map { it[Keys.activeProfileId] }
@@ -109,19 +114,25 @@ class ProfileRepository(
      * ever having been stored get a second chance here.
      *
      * Removing them matters in its own right. They include the private key, and would otherwise
-     * outlive the profile when the user deletes it.
+     * outlive the profile when the user deletes it. But only a profile that has the same in it
+     * proves that they are not needed any more. Without one they become a profile of their own,
+     * next to what is there: a duplicate is easier to get rid of than a lost key is to get back.
      *
      * @return the migrated profile, or null if there was nothing to migrate
      */
     suspend fun migrateLegacySettingsIfNeeded(): Profile? {
         val prefs = store.data.first()
         val legacy = LegacySettings.read(prefs)
-        // An empty table alone proves nothing: the user may have deleted what was migrated.
-        val alreadyTaken = dao.count() > 0 ||
-            (prefs[Keys.migrated] == true && dao.everInserted() > 0)
+        val existing = dao.all()
+        // The migration came before anything else could be stored. So if the very first profile is
+        // gone, it is what was migrated, and the user has deleted it.
+        val deletedSince = prefs[Keys.migrated] == true && dao.everInserted() > 0 &&
+            existing.none { it.id == FIRST_ID }
+        val alreadyTaken = deletedSince || legacy != null && existing.any { it.contains(legacy) }
 
         val migrated = legacy?.takeUnless { alreadyTaken }?.let { it.copy(id = dao.insert(it)) }
-        migrated?.let { setActive(it.id) }
+        // Which one the tile starts is not to change because of something from long ago.
+        migrated?.takeIf { existing.isEmpty() }?.let { setActive(it.id) }
 
         if (prefs[Keys.migrated] != true || LegacySettings.isPresent(prefs)) {
             store.edit {
@@ -131,6 +142,12 @@ class ProfileRepository(
         }
         return migrated
     }
+
+    /** Whether nothing that cannot be typed in again would be lost with [legacy]. */
+    private fun Profile.contains(legacy: Profile): Boolean =
+        (legacy.wgConfigOriginal.isBlank() || legacy.wgConfigOriginal.trim() == wgConfigOriginal.trim()) &&
+            (legacy.serverUrl.isBlank() || legacy.serverUrl == serverUrl) &&
+            (legacy.pathPrefix.isBlank() || legacy.pathPrefix == pathPrefix)
 
     /** Creates a starter profile so the UI always has something to show. */
     suspend fun ensureAtLeastOne(): Profile {

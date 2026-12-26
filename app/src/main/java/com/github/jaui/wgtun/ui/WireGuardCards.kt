@@ -139,11 +139,14 @@ internal fun PeerDetailCard(
                     color = MaterialTheme.colorScheme.primary,
                 )
                 Text(
-                    text = age ?: "never — nothing is getting through to this peer",
+                    // Without a keepalive WireGuard only calls once there is something to send.
+                    text = age ?: if (statistics.txBytes == 0L) "never — nothing was sent to this peer yet"
+                    else "never — nothing is getting through to this peer",
                     style = MaterialTheme.typography.bodyMedium,
                     // Amber rather than red for a stale handshake: the tunnel may simply have
                     // been idle, and calling that an error would cry wolf.
                     color = when {
+                        age == null && statistics.txBytes == 0L -> MaterialTheme.colorScheme.outline
                         age == null -> MaterialTheme.colorScheme.error
                         live -> MaterialTheme.colorScheme.onSurface
                         else -> MaterialTheme.colorScheme.tertiary
@@ -482,7 +485,7 @@ internal fun RawConfigCard(
     val revealed = reveal.isRevealed
     val text = form.effectiveWgConfig
 
-    val problem = remember(text, form.mtu, form.localPort, form.isTunnelled) {
+    val problem = remember(text, form.isTunnelled) {
         form.wgConfigProblem()
     }
 
@@ -534,6 +537,12 @@ internal fun RawConfigCard(
                 textStyle = LocalTextStyle.current.copy(
                     fontFamily = FontFamily.Monospace,
                     fontSize = 12.sp,
+                ),
+                // Not that it hides anything here, but a keyboard learns nothing from it: neither
+                // the keys nor what it would take for typing errors in them.
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    autoCorrectEnabled = false,
                 ),
                 minLines = 4,
                 maxLines = 14,

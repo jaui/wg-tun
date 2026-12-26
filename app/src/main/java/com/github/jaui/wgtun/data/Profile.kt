@@ -82,6 +82,9 @@ data class Profile(
     /** Whether this app should bring up WireGuard itself, or only provide the transport. */
     val managesWireGuard: Boolean get() = wgConfigOriginal.isNotBlank()
 
+    /** Whether there is no TLS at all, and therefore no certificate that could be verified. */
+    val isUnencrypted: Boolean get() = isUnencrypted(serverUrl)
+
     /** Whether wstunnel is needed at all. A direct profile skips the transport. */
     val needsTransport: Boolean get() = tunnelEnabled
 
@@ -143,7 +146,16 @@ data class Profile(
         return (listOf(binaryName) + args).joinToString(" ")
     }
 
-    /** A human readable reason why this profile cannot be started, or null if it is fine. */
+    /**
+     * Why starting this profile would fail or leave its traffic outside the tunnel, or null.
+     *
+     * Includes the WireGuard config, which [validationError] leaves out: an old broken one must
+     * not stand in the way of saving something else.
+     */
+    fun startProblem(): String? = validationError()
+        ?: if (managesWireGuard) WgConfigTransformer.problem(wgConfigOriginal, needsTransport) else null
+
+    /** A human readable reason why these settings cannot work, or null if they are fine. */
     fun validationError(): String? = when {
         name.isBlank() ->
             "Profile name is empty."
@@ -151,6 +163,17 @@ data class Profile(
             "Server URL is empty."
         tunnelEnabled && !serverUrl.startsWith("wss://") && !serverUrl.startsWith("ws://") ->
             "Server URL must start with wss:// or ws://."
+        // wstunnel cannot make sense of these either. They also hide the secret from whatever is
+        // supposed to keep it out of the log.
+        tunnelEnabled && LogRedactor.hasUnencodedUserInfo(serverUrl) ->
+            "The user name or password in the server URL contains a \"/\", \"?\" or \"#\". Write " +
+                "them as %2F, %3F and %23."
+        tunnelEnabled && LogRedactor.hasUnencodedUserInfo(httpProxy) ->
+            "The user name or password of the HTTP proxy contains a \"/\", \"?\" or \"#\". Write " +
+                "them as %2F, %3F and %23."
+        tunnelEnabled && pathPrefix.isNotBlank() && pathPrefix.any(::isImpossibleInPath) ->
+            "The path prefix contains a space or another character that cannot be part of a URL " +
+                "path. Check whether something slipped in while pasting it."
         localPort !in 1..65535 ->
             "Local port must be between 1 and 65535."
         remoteHost.isBlank() ->
@@ -179,6 +202,17 @@ data class Profile(
     companion object {
         const val PATH_PREFIX_FLAG = "--http-upgrade-path-prefix"
         const val LOOPBACK = "127.0.0.1"
+
+        fun isUnencrypted(serverUrl: String): Boolean = serverUrl.startsWith("ws://", ignoreCase = true)
+
+        /**
+         * What wstunnel cannot put into a request path, or would cut the path off at.
+         *
+         * Not everything the URL standard rules out: some of that works, and a profile that does
+         * must not stop doing so.
+         */
+        private fun isImpossibleInPath(c: Char): Boolean =
+            c.isWhitespace() || c.isISOControl() || c in "?#<>`"
 
         /** Bind addresses that accept what is sent to [LOOPBACK]. Blank is wstunnel's default. */
         private val REACHABLE_ON_LOOPBACK = setOf("", LOOPBACK, "localhost", "0.0.0.0", "[::]", "::")

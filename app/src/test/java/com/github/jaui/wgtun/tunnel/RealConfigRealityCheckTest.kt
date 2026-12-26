@@ -20,7 +20,8 @@ import java.util.zip.ZipOutputStream
  * fixtures only prove the transformer is self-consistent, not that it matches the config that
  * actually works in production.
  *
- * Nothing from these files is ever asserted by value or printed; only structure is compared.
+ * Nothing from these files is ever printed. That rules out `assertEquals` for anything that comes
+ * out of them: it puts both values into the test report when they differ. See [assertSame].
  */
 class RealConfigRealityCheckTest {
 
@@ -28,6 +29,10 @@ class RealConfigRealityCheckTest {
         const val OWN_PACKAGE = "com.github.jaui.wgtun"
         const val LOCAL_PORT = 51820
     }
+
+    /** Says that [what] is different, but not what either of the two is. */
+    private fun assertSame(what: String, expected: Any?, actual: Any?) =
+        assertTrue("$what is different", expected == actual)
 
     // Unit tests run with the module directory as working directory.
     private val direct = File("../config/wg.conf")
@@ -39,8 +44,8 @@ class RealConfigRealityCheckTest {
 
         val result = WgConfigTransformer.tunnelled(direct.readText(), LOCAL_PORT, OWN_PACKAGE)
 
-        assertEquals("127.0.0.1", result.peers.single().endpoint.get().host)
-        assertEquals(LOCAL_PORT, result.peers.single().endpoint.get().port)
+        assertSame("the host", "127.0.0.1", result.peers.single().endpoint.get().host)
+        assertSame("the port", LOCAL_PORT, result.peers.single().endpoint.get().port)
         assertTrue(result.`interface`.excludedApplications.contains(OWN_PACKAGE))
     }
 
@@ -56,23 +61,25 @@ class RealConfigRealityCheckTest {
         val generated = WgConfigTransformer.tunnelled(direct.readText(), LOCAL_PORT, OWN_PACKAGE)
         val reference = com.wireguard.config.Config.parse(tunnelledByHand.bufferedReader())
 
-        assertEquals(
+        assertSame(
+            "the interface's key",
             reference.`interface`.keyPair.publicKey,
             generated.`interface`.keyPair.publicKey,
         )
-        assertEquals(reference.`interface`.addresses, generated.`interface`.addresses)
-        assertEquals(reference.`interface`.dnsServers, generated.`interface`.dnsServers)
+        assertSame("the address", reference.`interface`.addresses, generated.`interface`.addresses)
+        assertSame("the DNS server", reference.`interface`.dnsServers, generated.`interface`.dnsServers)
 
         val referencePeer = reference.peers.single()
         val generatedPeer = generated.peers.single()
-        assertEquals(referencePeer.publicKey, generatedPeer.publicKey)
-        assertEquals(referencePeer.preSharedKey, generatedPeer.preSharedKey)
-        assertEquals(referencePeer.allowedIps, generatedPeer.allowedIps)
-        assertEquals(
+        assertSame("the peer's key", referencePeer.publicKey, generatedPeer.publicKey)
+        assertSame("the pre-shared key", referencePeer.preSharedKey, generatedPeer.preSharedKey)
+        assertSame("what is allowed", referencePeer.allowedIps, generatedPeer.allowedIps)
+        assertSame(
+            "the endpoint",
             referencePeer.endpoint.get().host to referencePeer.endpoint.get().port,
             generatedPeer.endpoint.get().host to generatedPeer.endpoint.get().port,
         )
-        assertEquals(referencePeer.persistentKeepalive, generatedPeer.persistentKeepalive)
+        assertSame("the keepalive", referencePeer.persistentKeepalive, generatedPeer.persistentKeepalive)
     }
 
     /**
@@ -101,10 +108,10 @@ class RealConfigRealityCheckTest {
         // field, while the forwarding target stays untouched at the server's own loopback.
         val fromDirect = result.usable.single { it.name == "wg" }
         assertNotNull("the endpoint host should be available for pre-filling", fromDirect.endpointHost)
-        assertEquals(direct.readText(), fromDirect.originalText)
+        assertSame("the text", direct.readText(), fromDirect.originalText)
 
         // And the imported text must still transform into something usable.
         val transformed = WgConfigTransformer.tunnelled(fromDirect.originalText, LOCAL_PORT, OWN_PACKAGE)
-        assertEquals("127.0.0.1", transformed.peers.single().endpoint.get().host)
+        assertSame("the host", "127.0.0.1", transformed.peers.single().endpoint.get().host)
     }
 }

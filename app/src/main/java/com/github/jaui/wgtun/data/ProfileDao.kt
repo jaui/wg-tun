@@ -27,6 +27,9 @@ interface ProfileDao {
     @Query("SELECT * FROM profiles ORDER BY name COLLATE NOCASE")
     fun observeAll(): Flow<List<Profile>>
 
+    @Query("SELECT * FROM profiles")
+    suspend fun all(): List<Profile>
+
     /** Emits null once the profile is deleted, which the UI uses to fall back to another one. */
     @Query("SELECT * FROM profiles WHERE id = :id")
     fun observe(id: Long): Flow<Profile?>
@@ -38,7 +41,6 @@ interface ProfileDao {
     @Query("SELECT * FROM profiles ORDER BY name COLLATE NOCASE LIMIT 1")
     suspend fun first(): Profile?
 
-    /** Used to decide whether a legacy migration still has anything to do. */
     @Query("SELECT COUNT(*) FROM profiles")
     suspend fun count(): Int
 

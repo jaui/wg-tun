@@ -39,7 +39,8 @@ flowchart TD
 3. Open it, tap the pencil, and fill in the **wstunnel** card: the server URL,
    e.g. `wss://<host>:443`. The HTTP upgrade path prefix is **optional** — fill it in only if the
    server was started with one.
-4. Flip the switch on the row. Confirm the VPN dialog. The row says *Connected*.
+4. Flip the switch on the row. Confirm the VPN dialog. The row says *Connected* once the server
+   has answered through the tunnel, see [Connected](#is-it-actually-working).
    A profile with **no WireGuard config** is transport-only: it stops at *Transport up*, and the
    official WireGuard app is then pointed at `127.0.0.1:51820`, `MTU 1280`.
 5. Grant the battery-optimisation exemption from *Settings*, or Android will eventually kill the
@@ -49,6 +50,8 @@ A quick-settings tile switches the active profile on and off and shows its name.
 tile editor in the shade; if VPN consent has not been granted yet it opens the app, because a tile
 cannot show that dialog. On a locked device, switching *on* works right away, switching *off* asks
 for the device to be unlocked first — otherwise anyone holding the phone could drop the protection.
+The same goes for *Stop* in the notification. Since Android 12 the system asks for that itself;
+before, a tap on the locked device does nothing and is noted in the log.
 
 ### Screens
 
@@ -82,10 +85,20 @@ Latest handshake    20 seconds ago
 Transfer            ↓ 4.0 MiB   ↑ 812 KiB
 ```
 
-WireGuard rekeys about every two minutes, so a handshake older than three minutes is shown in
-amber: nothing is getting through, whatever the interface claims. `never` means nothing ever did.
+WireGuard rekeys about every two minutes while there is traffic, so a handshake older than three
+minutes is shown in amber: nothing is getting through, or nothing was sent. `never` means there
+has not been one yet, and says whether that is because nobody answered or because nothing was sent.
 
-Counters come from `Backend.getStatistics`, polled every two seconds by `TunnelService` — not by
+**The app only says *Connected* once the server has answered**, in the list, the tile and the
+notification. Everything WireGuard counts as received is authenticated, so a handshake or any
+received byte is proof; an interface that is up is not. Until then it says *Waiting for the
+server*. If the device keeps sending for half a minute without a session and without an answer, it
+says that the server does not answer — also later on, when a connection that worked stops doing
+so. The tunnel stays up meanwhile and holds the traffic back. A direct profile without
+`PersistentKeepalive` stays at *Waiting for the server* until there is something to send, because
+WireGuard does not call before that.
+
+The counters come from `Backend.getStatistics`, polled every two seconds by `TunnelService` — not by
 `TunnelOrchestrator`, where a `delay` loop on the injected scope would keep `advanceUntilIdle()`
 from ever finishing and hang every test of the state machine.
 
@@ -121,7 +134,26 @@ Editing the running profile does not touch its tunnel. The app offers to restart
 Deleting it stops the tunnel first.
 
 A single configuration from an earlier version is migrated into the profile table on first
-launch, so an upgrade does not silently present an empty app.
+launch, so an upgrade does not silently present an empty app. The old values are only deleted once
+a profile holds the same configuration, server and path prefix. If there are other profiles
+already, they become one more, called *Imported*, and the active profile stays the one it was.
+
+### What a profile needs to start
+
+A config can be valid for WireGuard and still carry nothing: without `AllowedIPs` Android routes
+no traffic into the tunnel, and everything goes past it while the interface is up. The same check
+therefore applies in the form, to the raw text, on import and on every start:
+
+- through wstunnel, the peer needs `AllowedIPs`; its endpoint is replaced anyway,
+- directly, at least one peer needs both `AllowedIPs` and an `Endpoint`. Further peers may lack an
+  endpoint, because they may be the ones that call,
+- `IncludedApplications` with nothing but this app in it is refused with wstunnel: the app has to be
+  taken off that list, and an empty list means *all apps* to Android.
+
+`AllowedIPs` for a few networks only are a choice and accepted. A stored profile that fails the
+check stays where it is, can be edited, and says what is wrong when it is switched on. The same
+goes for a user name or password in the server URL or proxy with an unencoded `/`, `?` or `#`, and
+for a path prefix with a space or another character that cannot be sent in a path.
 
 ### What the import rewrites
 
@@ -131,9 +163,9 @@ failing the import. The profile keeps the file's name as it is; only the network
 is trimmed to WireGuard's rules (15 characters from `[a-zA-Z0-9_=+.-]`).
 
 A file from somebody else can carry transport settings as well (see below). They are applied, and
-the ones that decide who gets to see the connection — a local bind address other devices can
-reach, a proxy, a forwarding target other than the server itself, a log level — are listed after
-the import.
+the ones that decide who gets to see the connection — a server URL without encryption (`ws://`),
+certificate verification that is off, a local bind address other devices can reach, a proxy, a
+forwarding target other than the server itself, a log level — are listed after the import.
 
 | Field | Value | Why |
 |---|---|---|
@@ -209,14 +241,19 @@ stateDiagram-v2
     STARTING --> WS_UP: local listener reported in
     STARTING --> FAILED: listener never came, or profile unusable
     WS_UP --> WG_UP: WireGuard config present
-    WS_UP --> DEGRADED: wstunnel died
-    WG_UP --> DEGRADED: wstunnel died
+    WG_UP --> CONNECTED: server answered
+    CONNECTED --> WG_UP: no answer any more
+    WS_UP --> DEGRADED: wstunnel died, or refused
+    WG_UP --> DEGRADED: wstunnel died, or refused
+    CONNECTED --> DEGRADED: wstunnel died, or refused
     DEGRADED --> WS_UP: restarted, transport only
     DEGRADED --> WG_UP: restarted
     WS_UP --> STOPPING: stop
     WG_UP --> STOPPING: stop
+    CONNECTED --> STOPPING: stop
     DEGRADED --> STOPPING: stop
     WG_UP --> FAILED: Android took the VPN away
+    CONNECTED --> FAILED: Android took the VPN away
     STARTING --> BLOCKED: failed, blocking switched on
     BLOCKED --> STOPPING: stop
     BLOCKED --> FAILED: Android took the VPN away
@@ -229,6 +266,12 @@ transport. In `DEGRADED` the WireGuard interface is deliberately **left up** —
 loopback, so it resumes by itself once the transport returns, and tearing it down would drop
 every connection over an outage that is usually momentary.
 
+wstunnel's own backoff only covers a server it cannot reach. One that answers and refuses, because
+of a wrong path prefix for example, is asked again without a pause, several hundred times a
+second. After five refusals within 30 seconds the app stops the process, goes to `DEGRADED` with
+the reason on display, and tries again with pauses that grow to a minute until something gets
+through. This only applies to the UDP forward; with TCP wstunnel connects once per connection.
+
 `BLOCKED` is only reached with *Block traffic if the tunnel fails* switched on, see the next
 section.
 
@@ -238,13 +281,14 @@ What happens to your traffic depends on how the tunnel ended:
 
 | What happened | Traffic the tunnel would have carried |
 |---|---|
-| wstunnel died or cannot reach the server | held back until the connection returns |
+| wstunnel died, cannot reach the server or is refused by it | held back until the connection returns |
+| the server does not answer (*Waiting for the server*) | held back until it does |
 | the tunnel failed for good (`FAILED`) | **goes out unprotected**, unless blocking is switched on |
 | another VPN app took over, or VPN was disconnected in Android's dialog | **goes out unprotected**, always |
 | the app was swiped out of the recents list | the tunnel is switched off: **goes out unprotected** |
 | Android killed the app, or the device was restarted | **goes out unprotected** until you switch it on again |
 
-**Block traffic if the tunnel fails** in *Settings* covers the second row, and only that one. It is
+**Block traffic if the tunnel fails** in *Settings* covers the row with `FAILED`, and only that one. It is
 off by default. When a tunnel with a WireGuard config fails, for example because its local port is
 taken, the app replaces it with an interface that claims the same addresses and apps and has nobody
 at the other end. If the tunnel carries all traffic, the device is then offline until you switch
@@ -299,6 +343,17 @@ A certificate that really cannot be verified still ends in that silent loop. The
 by the repeated handshakes and says so (not for a TCP forward, where many handshakes are normal).
 For a server with a self-signed certificate, either switch verification off in the profile or
 install its CA in Android's settings.
+
+With `ws://` there is no TLS at all: nothing is verified, and the path prefix is sent in the clear.
+The editor says so and shows the switch as off.
+
+### The VPN service outlives its tunnel for a moment
+
+`GoBackend` stops its `VpnService` without waiting for it, and the service takes down whatever is
+up by the time Android ends it — including the next tunnel, without anybody being told.
+`GoBackendWireGuard` therefore waits for the service to be gone, and checks after every start that
+the interface is still there. It also looks up the server's address itself, because `GoBackend`
+does that in a way that cannot be interrupted.
 
 ### The app cannot measure its own tunnel
 
@@ -403,7 +458,7 @@ and `x86_64` would require cross-compiling wstunnel from its Rust sources.
 .\gradlew.bat :app:connectedDebugAndroidTest  # the same UI tests, plus device-only ones
 ```
 
-Roughly 360 JVM tests and 160 instrumented, 143 of them the same ones. The Compose UI tests live in
+Roughly 440 JVM tests and 170 instrumented, 158 of them the same ones. The Compose UI tests live in
 `app/src/sharedTest/java` and are compiled into **both** variants, so one body of tests covers the
 fast JVM loop and the real runtime. With AGP 9 the shared directory has to be wired up via
 `sourceSets[...].kotlin.srcDir` — hanging it off `.java` is accepted silently but the tests then
@@ -555,13 +610,15 @@ appearance, and mostly generate maintenance.
 | `data/ProfileRepository.kt` | profile store plus the single active-profile pointer |
 | `data/LegacySettings.kt` | one-time migration from the pre-profile DataStore |
 | `tunnel/WstunnelProcess.kt` | child process, output pump, ready marker, orphan cleanup |
-| `tunnel/WstunnelOutput.kt` | what is read out of wstunnel's log: the ready marker, a stuck handshake |
+| `tunnel/WstunnelOutput.kt` | what is read out of wstunnel's log: the ready marker, a stuck handshake, a refusal |
 | `tunnel/SystemCertificates.kt` | hands Android's CAs to wstunnel |
 | `tunnel/WgConfigTransformer.kt` | the rewrite table above |
 | `tunnel/TunnelOrchestrator.kt` | the state machine, with no Android in it |
 | `tunnel/PeerStatistics.kt` | the counters, flattened away from the backend's own types |
 | `ui/StatisticsFormat.kt` | binary units and handshake ages, testable without a screen |
 | `service/TunnelService.kt` | intents, foreground service, notification |
+| `service/GoBackendWireGuard.kt` | brings the interface up and down, on top of `VpnBackend.kt` |
+| `service/Teardown.kt` | finishes taking a tunnel down when its service is gone |
 | `service/TunnelTileService.kt` | quick-settings tile; what a tap does is in `TileAction.kt` |
 | `ui/MainViewModel.kt` | navigation stack, selection, editor, import and export |
 | `ui/EditorState.kt` | unsaved edits across the death of the process, minus the secrets |
