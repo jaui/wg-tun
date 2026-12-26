@@ -41,8 +41,10 @@ import com.github.jaui.wgtun.ui.TAG_DETAIL_DELETE
 import com.github.jaui.wgtun.ui.TAG_DETAIL_EDIT
 import com.github.jaui.wgtun.ui.TAG_DETAIL_EXPORT
 import com.github.jaui.wgtun.ui.TAG_DETAIL_QR
+import com.github.jaui.wgtun.ui.TAG_DETAIL_STATUS
 import com.github.jaui.wgtun.ui.WsTunnelDetailCard
 import com.github.jaui.wgtun.ui.tagTunnelSwitch
+import com.github.jaui.wgtun.ui.tunnelStatus
 
 /**
  * One profile, read only, laid out like the official app's `tunnel_detail_fragment`: the
@@ -50,13 +52,19 @@ import com.github.jaui.wgtun.ui.tagTunnelSwitch
  *
  * Between them sits the card that has no counterpart there — wstunnel. It is a third section of
  * the configuration, and the detail view is where somebody checks what a profile will actually do.
+ *
+ * @param isBusy whether any tunnel is starting or stopping, which rules out switching this one
+ * @param state of this profile's tunnel, so [TunnelState.IDLE] if another one is running
+ * @param lastError why it is in that state, if there is something to say
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun TunnelDetailScreen(
     profile: Profile,
     isActive: Boolean,
+    isBusy: Boolean,
     state: TunnelState,
+    lastError: String?,
     statistics: List<PeerStatistics> = emptyList(),
     onBack: () -> Unit,
     onEdit: () -> Unit,
@@ -64,6 +72,8 @@ internal fun TunnelDetailScreen(
     onShowQrCode: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit,
+    secretsUnlocked: Boolean,
+    onUnlockSecrets: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -127,12 +137,22 @@ internal fun TunnelDetailScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            tunnelStatus(state, lastError)?.let { status ->
+                Text(
+                    status,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (lastError != null) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.outline,
+                    modifier = Modifier.testTag(TAG_DETAIL_STATUS),
+                )
+            }
+
             InterfaceDetailCard(
                 name = profile.name,
                 form = wgForm,
                 checked = isActive,
                 onCheckedChange = onSetTunnelState,
-                switchEnabled = !state.isBusy,
+                switchEnabled = !isBusy,
                 switchTag = tagTunnelSwitch(profile.id),
             )
 
@@ -161,7 +181,7 @@ internal fun TunnelDetailScreen(
 
             // Last, because it repeats everything above it as text -- but present, because the
             // cards above are an interpretation and this is the thing itself.
-            RawConfigDetailCard(profile)
+            RawConfigDetailCard(profile, secretsUnlocked, onUnlockSecrets)
         }
     }
 

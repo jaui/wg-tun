@@ -37,7 +37,8 @@ import com.github.jaui.wgtun.data.QrCode
 internal fun QrCodeDialog(title: String, payload: String, onDismiss: () -> Unit) {
     val encoded = remember(payload) { runCatching { QrCode.encode(payload) } }
 
-    SecureAndBrightWindow()
+    SecureWindow()
+    BrightWindow()
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -91,20 +92,18 @@ private fun QrCodeImage(grid: QrCode.Grid, modifier: Modifier = Modifier) {
     }
 }
 
-/** Blocks screenshots and turns the panel up, for as long as this composable is in the tree. */
+/** Turns the panel up, for as long as this composable is in the tree. */
 @Composable
-private fun SecureAndBrightWindow() {
+private fun BrightWindow() {
     val activity = LocalActivity.current ?: return
 
     DisposableEffect(Unit) {
         val window = activity.window
         val previousBrightness = window.attributes.screenBrightness
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         window.attributes = window.attributes.apply {
             screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_FULL
         }
         onDispose {
-            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
             window.attributes = window.attributes.apply {
                 screenBrightness = previousBrightness
             }

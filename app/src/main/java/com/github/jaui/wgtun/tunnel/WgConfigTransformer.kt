@@ -1,5 +1,6 @@
 package com.github.jaui.wgtun.tunnel
 
+import com.wireguard.config.BadConfigException
 import com.wireguard.config.Config
 import com.wireguard.config.Interface
 import com.wireguard.config.Peer
@@ -65,6 +66,65 @@ object WgConfigTransformer {
      */
     fun verbatim(original: String): Config =
         Config.parse(BufferedReader(StringReader(original)))
+
+    /**
+     * The same interface with nobody at the other end, for holding traffic back after a failure.
+     *
+     * Addresses, routes, DNS servers and the choice of apps are the profile's own, so exactly the
+     * traffic that would have gone through the tunnel ends up here. Without an endpoint there is
+     * nowhere for WireGuard to send it.
+     */
+    fun blocking(original: String, ownPackage: String, mtu: Int = TUNNELLED_MTU): Config {
+        val parsed = Config.parse(BufferedReader(StringReader(original)))
+        return Config.Builder()
+            .setInterface(rewriteInterface(parsed.`interface`, ownPackage, mtu))
+            .addPeers(
+                parsed.peers.map { peer ->
+                    Peer.Builder()
+                        .setPublicKey(peer.publicKey)
+                        .addAllowedIps(peer.allowedIps)
+                        .build()
+                }
+            )
+            .build()
+    }
+
+    /**
+     * What is wrong with a config, in words.
+     *
+     * Needed because `BadConfigException.message` is null more often than not: the information
+     * sits in its section, location and reason. The offending text is quoted only where it cannot
+     * be a key — a line that failed to parse may well be one with a private key in it.
+     */
+    fun describe(e: Throwable): String {
+        if (e !is BadConfigException) return e.message ?: "Invalid config."
+        val place = listOf(e.section.getName(), e.location.getName())
+            .filter { !it.isNullOrBlank() }
+            .joinToString(" / ")
+        val text = e.text?.toString().orEmpty()
+        val quoted = if (text.isBlank()) "" else " \"$text\""
+        val isKey = e.location in KEY_LOCATIONS
+        val what = when (e.reason) {
+            BadConfigException.Reason.INVALID_KEY -> "is not a valid key"
+            BadConfigException.Reason.INVALID_NUMBER ->
+                if (isKey) "is not a valid number" else "is not a valid number:$quoted"
+            BadConfigException.Reason.INVALID_VALUE ->
+                if (isKey) "is not a valid value" else "is not a valid value:$quoted"
+            BadConfigException.Reason.MISSING_ATTRIBUTE -> "is missing"
+            BadConfigException.Reason.MISSING_SECTION -> "section is missing"
+            BadConfigException.Reason.SYNTAX_ERROR -> "contains a line that is not \"Key = Value\""
+            BadConfigException.Reason.UNKNOWN_ATTRIBUTE -> "contains the unknown entry$quoted"
+            BadConfigException.Reason.UNKNOWN_SECTION -> "contains the unknown section$quoted"
+            else -> "is invalid"
+        }
+        return if (place.isEmpty()) "The config $what." else "$place $what."
+    }
+
+    private val KEY_LOCATIONS = setOf(
+        BadConfigException.Location.PRIVATE_KEY,
+        BadConfigException.Location.PUBLIC_KEY,
+        BadConfigException.Location.PRE_SHARED_KEY,
+    )
 
     private fun rewriteInterface(original: Interface, ownPackage: String, mtu: Int): Interface {
         val builder = Interface.Builder()

@@ -67,8 +67,13 @@ class TunnelEditorUiTest {
     private var cancelled = false
     private lateinit var current: () -> FormState
 
-    private fun show(initial: FormState = FormState.from(PROFILE), isNew: Boolean = false) {
+    private fun show(
+        initial: FormState = FormState.from(PROFILE),
+        isNew: Boolean = false,
+        confirms: Boolean = true,
+    ) {
         compose.setContent {
+            var unlocked by remember { mutableStateOf(isNew) }
             var form by remember { mutableStateOf(initial) }
             current = { form }
             TunnelEditorScreen(
@@ -77,6 +82,8 @@ class TunnelEditorUiTest {
                 onChange = { form = it },
                 onCancel = { cancelled = true },
                 onSave = { saved = form },
+                secretsUnlocked = unlocked,
+                onUnlockSecrets = { unlocked = confirms },
             )
         }
     }
@@ -225,6 +232,17 @@ class TunnelEditorUiTest {
         compose.onNodeWithTag(TAG_WG_CONFIG).assertDoesNotExist()
         compose.onNodeWithTag(TAG_RAW_CONFIG_REVEAL).performScrollTo().performClick()
         compose.onNodeWithTag(TAG_WG_CONFIG).assertExists()
+    }
+
+    @Test
+    fun `without the owner's confirmation neither key nor text is shown`() {
+        show(confirms = false)
+
+        compose.onNodeWithTag(TAG_RAW_CONFIG_REVEAL).performScrollTo().performClick()
+        compose.onNodeWithTag(TAG_WG_CONFIG).assertDoesNotExist()
+
+        compose.onNodeWithContentDescription("Show key").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Hide key").assertDoesNotExist()
     }
 
     @Test

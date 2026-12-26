@@ -11,6 +11,7 @@ import com.github.jaui.wgtun.data.ConfigExporter
 import com.github.jaui.wgtun.data.Profile
 import com.github.jaui.wgtun.data.ProfileRepository
 import com.github.jaui.wgtun.data.WgTunDatabase
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -273,6 +274,8 @@ class MainViewModelTest {
 
         val saved = awaitProfiles(1).single()
         assertEquals("home", saved.name)
+        // Off, like it always was for an import: the file does not ask for verification.
+        assertFalse(saved.tlsVerify)
         // A single import is almost always meant to be used right away.
         assertEquals(Screen.Detail(saved.id), await(vm.screen) { it is Screen.Detail })
         // No dialog: everything went in and there is nothing to explain.
@@ -323,6 +326,16 @@ class MainViewModelTest {
         val reported = await(vm.importResult) { it != null }!!
         assertEquals(1, reported.usable.size)
         assertEquals(1, reported.tunnels.count { !it.isUsable })
+    }
+
+    @Test
+    fun `a file with settings to look at is imported and explained`() = runTest {
+        val vm = model()
+
+        vm.importText("# [WSTunnel]\n# Name = gift\n# LocalBind = 0.0.0.0\n\n" + conf())
+
+        awaitProfiles(1)
+        assertEquals(1, await(vm.importResult) { it != null }!!.usable.size)
     }
 
     @Test
@@ -531,7 +544,7 @@ class MainViewModelTest {
 
     @Test
     fun `the editor form survives a new ViewModel over the same saved state`() = runTest {
-        // A rotation mid-edit used to throw the typing away.
+        // Which is what the end of the process is; a rotation keeps the ViewModel itself.
         val id = repository.save(Profile(name = "home", serverUrl = "wss://a.b:443"))
         val vm = model()
         await(vm.profiles) { it.size == 1 }
@@ -539,7 +552,10 @@ class MainViewModelTest {
         await(vm.screen) { it is Screen.Editor }
         vm.updateEditorForm(vm.editorForm.value!!.copy(name = "half typed"))
 
-        assertEquals("half typed", model().editorForm.value?.name)
+        val restored = model()
+        assertEquals("half typed", await(restored.editorForm) { it != null }?.name)
+        // Nothing secret was touched, so there is nothing to say.
+        assertNull(restored.message.value)
     }
 
     @Test
@@ -553,5 +569,237 @@ class MainViewModelTest {
 
         assertEquals(listOf("b"), awaitProfiles(1).map { it.name })
         assertEquals(emptySet<Long>(), await(vm.selection) { it.isEmpty() })
+    }
+
+    @Test
+    fun `secrets are not in the saved state, and their loss is announced`() = runTest {
+        val id = repository.save(
+            Profile(name = "home", serverUrl = "wss://a.b:443", pathPrefix = "stored-prefix",
+                wgConfigOriginal = conf())
+        )
+        val vm = model()
+        vm.openEditor(id)
+        await(vm.screen) { it is Screen.Editor }
+        val form = vm.editorForm.value!!
+        vm.updateEditorForm(
+            form.withWgForm(form.wgForm!!.copy(dnsServers = "1.1.1.1"))
+                .copy(pathPrefix = "typed-prefix", httpProxy = "me:typed-password@proxy:1")
+        )
+
+        val everything = savedState.keys().joinToString { "$it=${flatten(savedState.get<Any>(it))}" }
+        assertTrue(everything, "1.1.1.1" in everything)
+        listOf("typed-prefix", "stored-prefix", "typed-password", PRIVATE_KEY).forEach {
+            assertFalse("$it leaked: $everything", it in everything)
+        }
+
+        val restored = model()
+        val after = await(restored.editorForm) { it != null }!!
+        assertEquals("1.1.1.1", after.wgForm!!.dnsServers)
+        assertEquals("the stored key has to come back", PRIVATE_KEY, after.wgForm!!.privateKey)
+        assertEquals("stored-prefix", after.pathPrefix)
+        val notice = await(restored.message) { it != null }!!.text
+        assertTrue(notice, "path prefix, HTTP proxy." in notice)
+    }
+
+    private fun flatten(value: Any?): String = when (value) {
+        is android.os.Bundle ->
+            @Suppress("DEPRECATION") value.keySet().joinToString { "$it=${flatten(value.get(it))}" }
+        is Array<*> -> value.joinToString { flatten(it) }
+        is LongArray -> value.joinToString()
+        else -> "$value"
+    }
+
+    @Test
+    fun `leaving the editor with the back gesture forgets the form`() = runTest {
+        val vm = model()
+        vm.openEditor(Screen.NEW_PROFILE_ID)
+        await(vm.screen) { it is Screen.Editor }
+
+        vm.goBack()
+
+        assertNull(vm.editorForm.value)
+        assertFalse("editor" in savedState.keys())
+    }
+
+    @Test
+    fun `a new profile verifies certificates, an existing one keeps its setting`() = runTest {
+        val id = repository.save(Profile(name = "home", serverUrl = "wss://a.b:443"))
+        val vm = model()
+
+        vm.openEditor(id)
+        assertFalse(await(vm.editorForm) { it?.id == id }!!.tlsVerify)
+        vm.cancelEditor()
+
+        vm.openEditor(Screen.NEW_PROFILE_ID)
+        assertTrue(await(vm.editorForm) { it?.id == 0L }!!.tlsVerify)
+    }
+
+    @Test
+    fun `saving returns to the detail view the editor was opened from`() = runTest {
+        val id = repository.save(Profile(name = "home", serverUrl = "wss://a.b:443"))
+        val vm = model()
+        vm.navigateTo(Screen.Detail(id))
+        vm.openEditor(id)
+        await(vm.screen) { it is Screen.Editor }
+
+        vm.saveEditor()
+        assertEquals(Screen.Detail(id), await(vm.screen) { it is Screen.Detail })
+
+        vm.goBack()
+        assertEquals("a second copy of the detail view", Screen.List, vm.screen.value)
+    }
+
+    @Test
+    fun `a restart is offered for the running profile, and only if it changed`() = runTest {
+        val id = repository.save(Profile(name = "home", serverUrl = "wss://a.b:443", tunnelName = "home"))
+        val vm = model()
+        suspend fun save(running: Long?, change: (FormState) -> FormState): Long? {
+            vm.openEditor(id)
+            await(vm.screen) { it is Screen.Editor }
+            vm.updateEditorForm(change(vm.editorForm.value!!))
+            vm.saveEditor(running)
+            await(vm.screen) { it is Screen.Detail }
+            return vm.restartOffer.value
+        }
+
+        assertNull(save(id) { it })
+        assertNull(save(null) { it.copy(serverUrl = "wss://c.d:443") })
+        assertNull(save(id + 1) { it.copy(serverUrl = "wss://e.f:443") })
+        assertEquals(id, save(id) { it.copy(serverUrl = "wss://g.h:443") })
+    }
+
+    // -- deleting -----------------------------------------------------------------------------
+
+    @Test
+    fun `the tunnel is stopped before its profile is deleted`() = runTest {
+        val id = repository.save(Profile(name = "home"))
+        val vm = model()
+        var presentWhileStopping: Boolean? = null
+
+        vm.delete(setOf(id)) {
+            presentWhileStopping = repository.byId(id) != null
+            true
+        }
+
+        awaitProfiles(0)
+        assertEquals(true, presentWhileStopping)
+    }
+
+    @Test
+    fun `a tunnel that cannot be stopped keeps its profile`() = runTest {
+        val id = repository.save(Profile(name = "home"))
+        val vm = model()
+
+        vm.delete(setOf(id)) { false }
+
+        assertEquals("Nothing deleted", await(vm.message) { it != null }!!.title)
+        assertNotNull(repository.byId(id))
+    }
+
+    // -- exporting ----------------------------------------------------------------------------
+
+    private suspend fun export(vm: MainViewModel, vararg ids: Long): MainViewModel.ExportRequest {
+        vm.requestConfirmation(Guarded.Export(ids.toList()))
+        vm.onConfirmed()
+        return await(vm.exportRequest) { it != null }!!.also { vm.onExportDialogOpened() }
+    }
+
+    @Test
+    fun `an export survives the process while the save dialog is open`() = runTest {
+        val id = repository.save(Profile(name = "home", serverUrl = "wss://a.b:443"))
+        assertEquals(
+            MainViewModel.ExportRequest("home.conf", isArchive = false),
+            export(model(), id),
+        )
+
+        val out = ByteArrayOutputStream()
+        val closed = CompletableDeferred<Unit>()
+        model().writeExport {
+            object : java.io.FilterOutputStream(out) {
+                override fun close() = super.close().also { closed.complete(Unit) }
+            }
+        }
+        withContext(Dispatchers.Default) { withTimeout(AWAIT_TIMEOUT_MS) { closed.await() } }
+
+        assertEquals(ConfigExporter.toConfText(repository.byId(id)!!), out.toString("UTF-8"))
+    }
+
+    @Test
+    fun `an export that knows nothing to write says so`() = runTest {
+        val vm = model()
+        vm.writeExport { ByteArrayOutputStream() }
+        assertEquals("Export failed", await(vm.message) { it != null }!!.title)
+    }
+
+    @Test
+    fun `an export that cannot be written says so`() = runTest {
+        val id = repository.save(Profile(name = "home", serverUrl = "wss://a.b:443"))
+        val broken = object : java.io.OutputStream() {
+            override fun write(b: Int) = throw java.io.IOException("disk full")
+        }
+
+        for (open in listOf<() -> java.io.OutputStream?>({ null }, { broken }, { error("no access") })) {
+            val vm = model()
+            export(vm, id)
+            vm.writeExport(open)
+            assertEquals("Export failed", await(vm.message) { it != null }!!.title)
+        }
+    }
+
+    @Test
+    fun `a document that cannot be opened is reported`() = runTest {
+        val vm = model()
+        vm.importDocument { throw java.io.IOException("The file could not be opened.") }
+        assertEquals("The file could not be opened.", await(vm.importError) { it != null })
+    }
+
+    // -- confirming ownership -----------------------------------------------------------------
+
+    @Test
+    fun `nothing happens without the confirmation, and it only counts once`() = runTest {
+        val id = repository.save(Profile(name = "home"))
+        val vm = model()
+
+        vm.requestConfirmation(Guarded.ShowQrCode(id))
+        assertNull(vm.qrProfileId.value)
+        vm.onConfirmationFailed(null)
+        vm.onConfirmed()
+        assertNull("a cancelled request went through", vm.qrProfileId.value)
+
+        vm.requestConfirmation(Guarded.ShowQrCode(id))
+        vm.onConfirmed()
+        assertEquals(id, vm.qrProfileId.value)
+    }
+
+    @Test
+    fun `secrets are locked again when the screen or the app is left`() = runTest {
+        val vm = model()
+        fun unlock() {
+            vm.requestConfirmation(Guarded.RevealSecrets)
+            vm.onConfirmed()
+            assertTrue(vm.secretsUnlocked.value)
+        }
+        vm.navigateTo(Screen.Detail(1))
+
+        unlock()
+        vm.navigateTo(Screen.Editor(1))
+        assertFalse(vm.secretsUnlocked.value)
+
+        unlock()
+        vm.goBack()
+        assertFalse(vm.secretsUnlocked.value)
+
+        unlock()
+        vm.lockSecrets()
+        assertFalse(vm.secretsUnlocked.value)
+    }
+
+    @Test
+    fun `the start waiting for the VPN dialog survives the process, and is used once`() = runTest {
+        model().awaitVpnConsent(7)
+
+        val vm = model()
+        assertEquals(7L, vm.takePendingStart())
+        assertNull(vm.takePendingStart())
     }
 }

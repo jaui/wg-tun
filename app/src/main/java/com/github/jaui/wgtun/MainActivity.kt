@@ -10,7 +10,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
-import com.github.jaui.wgtun.tunnel.LogBuffer
+import androidx.lifecycle.ViewModelProvider
+import com.github.jaui.wgtun.ui.BiometricGate
+import com.github.jaui.wgtun.ui.MainViewModel
 import com.github.jaui.wgtun.ui.WgTunApp
 import com.github.jaui.wgtun.ui.WgTunTheme
 
@@ -25,19 +27,8 @@ class MainActivity : FragmentActivity() {
     private val requestNotificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* advisory only */ }
 
-    /**
-     * The VPN consent dialog can only be raised from an Activity, never from the service, so
-     * the answer is carried back here and the caller resumed.
-     */
-    private var onVpnConsent: ((Boolean) -> Unit)? = null
-
-    private val requestVpnConsent =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            val granted = result.resultCode == RESULT_OK
-            if (!granted) LogBuffer.appendInternal("VPN permission was declined")
-            onVpnConsent?.invoke(granted)
-            onVpnConsent = null
-        }
+    /** The one the composition uses as well. Kept across the activity being recreated. */
+    private lateinit var viewModel: MainViewModel
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -53,28 +44,26 @@ class MainActivity : FragmentActivity() {
             if (!granted) requestNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
 
+        viewModel = ViewModelProvider(this, MainViewModel.factory(this))[
+            MainViewModel.KEY, MainViewModel::class.java,
+        ]
+        // On every onCreate, so that a prompt that is already open reports to this activity.
+        val gate = BiometricGate(this, viewModel::onConfirmed, viewModel::onConfirmationFailed)
+
         setContent {
             WgTunTheme {
-                WgTunApp(ensureVpnPermission = ::ensureVpnPermission)
+                WgTunApp(
+                    viewModel = viewModel,
+                    prepareVpn = { VpnService.prepare(this) },
+                    confirmOwner = gate::confirm,
+                )
             }
         }
     }
 
-    /**
-     * Runs [onResult] with whether this app may open a VPN interface, asking the user if the
-     * consent has not been given yet.
-     *
-     * `VpnService.prepare` returns null when permission already exists, otherwise an Intent that
-     * has to be launched for a result. GoBackend does the same check internally and fails with
-     * `VPN_NOT_AUTHORIZED`, so the consent has to be settled before the service is started.
-     */
-    private fun ensureVpnPermission(onResult: (Boolean) -> Unit) {
-        val intent = VpnService.prepare(this)
-        if (intent == null) {
-            onResult(true)
-            return
-        }
-        onVpnConsent = onResult
-        requestVpnConsent.launch(intent)
+    override fun onStop() {
+        super.onStop()
+        // Whoever opens the app next has to show again that it is theirs. A rotation is not that.
+        if (!isChangingConfigurations) viewModel.lockSecrets()
     }
 }

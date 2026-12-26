@@ -70,4 +70,17 @@ class TunnelNotificationTest {
         // WS_UP is only reachable with a transport, so the flag makes no difference here.
         assertEquals(text(TunnelState.WS_UP, tunnelled = true), text(TunnelState.WS_UP, false))
     }
+
+    @Test
+    fun `a transport that cannot get through does not read as connected`() {
+        assertEquals("certificate", text(TunnelState.WG_UP, error = "certificate"))
+        assertEquals("certificate", text(TunnelState.WS_UP, error = "certificate"))
+    }
+
+    @Test
+    fun `a block says that traffic is held back and what ends it`() {
+        val line = text(TunnelState.BLOCKED)
+        assertTrue(line, line.contains("blocked") && line.contains("switch it off"))
+        assertEquals("the reason", text(TunnelState.BLOCKED, error = "the reason"))
+    }
 }

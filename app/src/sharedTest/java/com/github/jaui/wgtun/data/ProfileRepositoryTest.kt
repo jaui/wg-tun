@@ -225,4 +225,112 @@ class ProfileRepositoryTest {
         assertNull(repository.migrateLegacySettingsIfNeeded())
         assertEquals(0, db.profiles().count())
     }
+
+    @Test
+    fun theOldKeysAreGoneOnceTheProfileIsStored() = runTest {
+        // They hold the private key, and would otherwise outlive a profile the user deletes.
+        store.edit {
+            it[LEGACY_SERVER_URL] = "wss://old.example.test:443"
+            it[LEGACY_WG_CONFIG] = "[Interface]\nPrivateKey = x\n"
+        }
+
+        assertNotNull(repository.migrateLegacySettingsIfNeeded())
+
+        assertEquals(
+            setOf<Preferences.Key<*>>(MIGRATED, ACTIVE_PROFILE_ID),
+            store.data.first().asMap().keys,
+        )
+    }
+
+    @Test
+    fun leftoversOfAnEarlierMigrationAreClearedWithoutBringingAnythingBack() = runTest {
+        // An install that migrated long ago and has deleted the result since.
+        repository.delete(insert("Imported"))
+        store.edit {
+            it[MIGRATED] = true
+            it[LEGACY_WG_CONFIG] = "[Interface]\nPrivateKey = x\n"
+        }
+
+        assertNull(repository.migrateLegacySettingsIfNeeded())
+
+        assertEquals("a deleted profile came back", 0, db.profiles().count())
+        assertNull(store.data.first()[LEGACY_WG_CONFIG])
+    }
+
+    @Test
+    fun aMigrationThatFailsIsTriedAgain() = runTest {
+        store.edit { it[LEGACY_SERVER_URL] = "wss://old.example.test:443" }
+        val full = object : ProfileDao by db.profiles() {
+            override suspend fun insert(profile: Profile): Long = error("disk full")
+        }
+
+        val failure = runCatching {
+            ProfileRepository(full, store).migrateLegacySettingsIfNeeded()
+        }
+        assertEquals("disk full", failure.exceptionOrNull()?.message)
+
+        val migrated = repository.migrateLegacySettingsIfNeeded()
+        assertEquals("wss://old.example.test:443", migrated?.serverUrl)
+    }
+
+    @Test
+    fun anInstallThatLostItsMigrationGetsItBack() = runTest {
+        // What the old order left behind: marked as done, but nothing was ever stored.
+        store.edit {
+            it[MIGRATED] = true
+            it[LEGACY_SERVER_URL] = "wss://old.example.test:443"
+        }
+
+        assertEquals(
+            "wss://old.example.test:443",
+            repository.migrateLegacySettingsIfNeeded()?.serverUrl,
+        )
+        assertEquals(1, db.profiles().count())
+    }
+
+    // -- adding and removing around the active one ------------------------------------------
+
+    @Test
+    fun anotherNewProfileDoesNotTakeOverThePointer() = runTest {
+        val first = repository.save(Profile(name = "First"))
+        repository.save(Profile(name = "Second"))
+        assertEquals(first, activeId())
+    }
+
+    @Test
+    fun aNewProfileReplacesAPointerIntoNothing() = runTest {
+        repository.setActive(9_999L)
+        val id = repository.save(Profile(name = "First"))
+        assertEquals(id, activeId())
+    }
+
+    @Test
+    fun deletingAnotherProfileLeavesThePointerAlone() = runTest {
+        val alpha = insert("Alpha")
+        insert("Beta")
+        val gamma = insert("Gamma")
+        repository.setActive(gamma.id)
+
+        repository.delete(alpha)
+
+        assertEquals(gamma.id, activeId())
+    }
+
+    @Test
+    fun theObservedActiveProfileIsTheOneThatWouldBeStarted() = runTest {
+        val alpha = insert("Alpha")
+        assertEquals(alpha.id, repository.activeProfile.first()?.id)
+
+        repository.setActive(9_999L)
+        assertEquals(repository.currentActive()?.id, repository.activeProfile.first()?.id)
+        assertEquals(alpha.id, repository.activeProfile.first()?.id)
+    }
+
+    @Test
+    fun aStoredProfileKeepsItsCertificateSetting() = runTest {
+        // Verification is on for profiles created from now on. One that was stored with it off
+        // may well talk to a server with a self-signed certificate and has to go on working.
+        val id = db.profiles().insert(Profile(name = "Old", tlsVerify = false))
+        assertEquals(false, repository.byId(id)?.tlsVerify)
+    }
 }

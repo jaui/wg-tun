@@ -1,11 +1,17 @@
 package com.github.jaui.wgtun.ui
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.jaui.wgtun.data.ConfigExporter
 import com.github.jaui.wgtun.data.ImportResult
@@ -98,6 +104,8 @@ class OverlaysAndScreensUiTest {
                 onBack = {},
                 onExportAll = { exported = true },
                 onOpenLog = {},
+                blockOnFailure = false,
+                onBlockOnFailureChange = {},
             )
         }
 
@@ -115,6 +123,8 @@ class OverlaysAndScreensUiTest {
                 onBack = {},
                 onExportAll = { exported = true },
                 onOpenLog = {},
+                blockOnFailure = false,
+                onBlockOnFailureChange = {},
             )
         }
 
@@ -126,10 +136,37 @@ class OverlaysAndScreensUiTest {
     @Test
     fun `the battery hint is present, because losing the tunnel to it is silent`() {
         compose.setContent {
-            SettingsScreen(profileCount = 1, onBack = {}, onExportAll = {}, onOpenLog = {})
+            SettingsScreen(
+                profileCount = 1,
+                onBack = {},
+                onExportAll = {},
+                onOpenLog = {},
+                blockOnFailure = false,
+                onBlockOnFailureChange = {},
+            )
         }
 
-        compose.onNodeWithText("Battery optimisation").assertIsDisplayed()
+        compose.onNodeWithText("Battery optimisation").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `blocking on failure is a switch that says what it does to the connection`() {
+        var block by mutableStateOf(false)
+        compose.setContent {
+            SettingsScreen(
+                profileCount = 1,
+                onBack = {},
+                onExportAll = {},
+                onOpenLog = {},
+                blockOnFailure = block,
+                onBlockOnFailureChange = { block = it },
+            )
+        }
+
+        compose.onNodeWithText("offline until you switch the tunnel off", substring = true)
+            .assertExists()
+        compose.onNodeWithTag(TAG_BLOCK_ON_FAILURE).performScrollTo().assertIsOff().performClick()
+        compose.onNodeWithTag(TAG_BLOCK_ON_FAILURE).assertIsOn()
     }
 
     // -- add sheet ----------------------------------------------------------------------
@@ -184,11 +221,11 @@ class OverlaysAndScreensUiTest {
     @Test
     fun `a renamed tunnel says what it was called`() {
         compose.setContent {
-            ImportDialog(ImportResult(listOf(tunnel("Bro", source = "Büro")), emptyList())) {}
+            ImportDialog(ImportResult(listOf(tunnel("Büro")), emptyList())) {}
         }
 
         compose.onNodeWithText(
-            "renamed from 'Büro' to fit WireGuard's naming rules",
+            "called 'Bro' in Android's VPN settings",
         ).assertIsDisplayed()
     }
 

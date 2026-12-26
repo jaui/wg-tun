@@ -27,7 +27,7 @@ import java.io.File
  * correct.
  *
  * Skips unless the server and config are supplied, so it never runs in a normal suite. Nothing
- * is persisted: the config is used in memory and never written to the app's DataStore, so no
+ * is persisted: the config is used in memory and written neither to Room nor to DataStore, so no
  * key material is left on the device.
  *
  * Config and server come in as instrumentation arguments, so no secret appears in the source:

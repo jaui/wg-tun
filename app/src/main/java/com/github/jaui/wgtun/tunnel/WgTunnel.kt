@@ -10,8 +10,14 @@ import kotlinx.coroutines.flow.asStateFlow
  *
  * WireGuard restricts names to [Tunnel.NAME_PATTERN] — at most 15 characters from
  * `[a-zA-Z0-9_=+.-]`. The name ends up as the interface name, so it is not cosmetic.
+ *
+ * @param onUnexpectedDown invoked when a tunnel that was up goes down without [expectDown]. That
+ *        is how GoBackend reports that Android took the VPN away — the only sign there is.
  */
-class WgTunnel(private val tunnelName: String = DEFAULT_NAME) : Tunnel {
+class WgTunnel(
+    private val tunnelName: String = DEFAULT_NAME,
+    private val onUnexpectedDown: () -> Unit = {},
+) : Tunnel {
 
     companion object {
         const val DEFAULT_NAME = "wgtun"
@@ -46,10 +52,20 @@ class WgTunnel(private val tunnelName: String = DEFAULT_NAME) : Tunnel {
         require(!Tunnel.isNameInvalid(tunnelName)) { "Invalid tunnel name: '$tunnelName'" }
     }
 
+    @Volatile
+    private var downExpected = false
+
     override fun getName(): String = tunnelName
 
+    /** To be called before taking the tunnel down, so that is not mistaken for an outage. */
+    fun expectDown() {
+        downExpected = true
+    }
+
     override fun onStateChange(newState: Tunnel.State) {
+        val wasUp = _state.value == Tunnel.State.UP
         _state.value = newState
         LogBuffer.appendInternal("WireGuard tunnel '$tunnelName' is now $newState")
+        if (wasUp && newState == Tunnel.State.DOWN && !downExpected) onUnexpectedDown()
     }
 }

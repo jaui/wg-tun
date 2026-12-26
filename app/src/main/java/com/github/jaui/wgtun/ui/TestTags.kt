@@ -17,6 +17,9 @@ internal const val TAG_EXPORT_ALL = "action:exportAll"
 internal fun tagTunnelRow(id: Long) = "row:tunnel:$id"
 internal fun tagTunnelSwitch(id: Long) = "switch:tunnel:$id"
 
+// -- settings ---------------------------------------------------------------------------
+internal const val TAG_BLOCK_ON_FAILURE = "switch:blockOnFailure"
+
 // -- add sheet --------------------------------------------------------------------------
 internal const val TAG_SHEET_FROM_FILE = "sheet:fromFile"
 internal const val TAG_SHEET_FROM_QR = "sheet:fromQr"
@@ -32,6 +35,7 @@ internal const val TAG_RAW_CONFIG_REVEAL = "action:revealWgConfig"
 internal const val TAG_PEER_HANDSHAKE = "label:peerHandshake"
 internal const val TAG_PEER_TRANSFER = "label:peerTransfer"
 internal const val TAG_DETAIL_CONFIG_REVEAL = "action:revealDetailConfig"
+internal const val TAG_DETAIL_STATUS = "label:detailStatus"
 internal const val TAG_DETAIL_CONFIG = "label:detailConfig"
 
 // -- editor -----------------------------------------------------------------------------

@@ -1,6 +1,7 @@
 package com.github.jaui.wgtun.ui
 
 import android.content.Context
+import android.os.Bundle
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -8,13 +9,18 @@ import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.github.jaui.wgtun.data.ConfigExporter
 import com.github.jaui.wgtun.data.ConfigImporter
 import com.github.jaui.wgtun.data.ImportResult
 import com.github.jaui.wgtun.data.ImportedTunnel
 import com.github.jaui.wgtun.data.Profile
 import com.github.jaui.wgtun.data.ProfileRepository
 import com.github.jaui.wgtun.data.WgConfigForm
+import com.github.jaui.wgtun.tunnel.LogBuffer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -22,7 +28,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 
 /**
  * Everything the screens share: where we are, which profiles exist, what is being edited.
@@ -50,6 +59,8 @@ internal class MainViewModel(
      * `TunnelOrchestrator` and `ProfileRepository` already use.
      */
     injectedScope: CoroutineScope? = null,
+    /** Where files are read and written, and QR codes are searched for in photographs. */
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
 
     private val scope: CoroutineScope = injectedScope ?: viewModelScope
@@ -68,14 +79,17 @@ internal class MainViewModel(
         if (backStack.value.lastOrNull() == destination.route) return
         savedState[KEY_BACK_STACK] = ArrayList(backStack.value + destination.route)
         clearSelection()
+        lockSecrets()
     }
 
     /** Replaces the top entry, for "save in the editor, land on the detail view". */
     fun replaceWith(destination: Screen) {
         val stack = ArrayList(backStack.value)
         if (stack.size > 1) stack.removeAt(stack.lastIndex)
-        stack += destination.route
+        // Usually that is where the editor was opened from, and one copy of it is enough.
+        if (stack.last() != destination.route) stack += destination.route
         savedState[KEY_BACK_STACK] = stack
+        lockSecrets()
     }
 
     /** @return false when there is nothing left to pop, so the system can handle the back press. */
@@ -86,7 +100,10 @@ internal class MainViewModel(
         }
         val stack = backStack.value
         if (stack.size <= 1) return false
+        // However the editor is left, what was in it is not needed any more.
+        if (Screen.of(stack.last()) is Screen.Editor) setEditorForm(null)
         savedState[KEY_BACK_STACK] = ArrayList(stack.dropLast(1))
+        lockSecrets()
         return true
     }
 
@@ -99,9 +116,6 @@ internal class MainViewModel(
     val profiles: StateFlow<List<Profile>> = repository.profiles
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
-    val activeProfileId: StateFlow<Long?> = repository.activeProfileId
-        .stateIn(scope, SharingStarted.Eagerly, null)
-
     // There is deliberately no `profile(id)` helper here any more.
     //
     // It read `profiles.value`, and a composable calling it got a plain property access rather
@@ -110,12 +124,21 @@ internal class MainViewModel(
     // exactly how the detail view came to show a stale profile after a save. Composition reads
     // the collected `profiles`; everything else reads `repository.byId`.
 
-    init {
-        scope.launch {
-            repository.migrateLegacySettingsIfNeeded()
-            // The list is allowed to be empty -- an empty state is a better first impression than
-            // a "Default" profile nobody asked for -- but the legacy migration must still run.
-        }
+    // -- messages -----------------------------------------------------------------------
+
+    /** Something that went wrong, or that the user has to know to be able to go on. */
+    data class Message(val title: String, val text: String)
+
+    private val _message = MutableStateFlow<Message?>(null)
+    val message: StateFlow<Message?> = _message.asStateFlow()
+
+    fun report(title: String, text: String) {
+        LogBuffer.appendInternal("$title: $text")
+        _message.value = Message(title, text)
+    }
+
+    fun dismissMessage() {
+        _message.value = null
     }
 
     /**
@@ -143,20 +166,167 @@ internal class MainViewModel(
         _lastValidationError.value = null
     }
 
-    fun delete(ids: Set<Long>) {
+    /**
+     * @param stopTunnel takes the tunnel down if it runs on one of [ids], and says whether that
+     *        worked. A profile is not deleted from under its own tunnel: that would go on running
+     *        with a configuration nobody can see, and with nothing left to switch it off by.
+     */
+    fun delete(ids: Set<Long>, stopTunnel: suspend () -> Boolean = { true }) {
         scope.launch {
+            if (!stopTunnel()) {
+                report("Nothing deleted", "The tunnel could not be stopped. Try again.")
+                return@launch
+            }
             ids.mapNotNull { repository.byId(it) }.forEach { repository.delete(it) }
             clearSelection()
         }
     }
+
+    // -- starting a tunnel ----------------------------------------------------------------
+
+    /**
+     * Remembers which profile is waiting for Android's VPN consent dialog.
+     *
+     * In the saved state because the dialog is another activity: this one may be recreated, or
+     * the whole process gone, by the time the answer arrives.
+     */
+    fun awaitVpnConsent(id: Long) {
+        savedState[KEY_PENDING_START] = id
+    }
+
+    /** The profile the consent was for, once. */
+    fun takePendingStart(): Long? = savedState.remove<Long>(KEY_PENDING_START)
+
+    // -- secrets --------------------------------------------------------------------------
+
+    /**
+     * What the user has been asked to confirm.
+     *
+     * Kept here and not captured in a callback, because the activity that asked may not be the
+     * one that gets the answer. Not in the saved state on purpose: a confirmation is not worth
+     * anything to a process that did not ask for it.
+     */
+    private var pendingConfirmation: Guarded? = null
+
+    private val _secretsUnlocked = MutableStateFlow(false)
+
+    /** Whether the screen that is open may show keys as text. Ends when it is left. */
+    val secretsUnlocked: StateFlow<Boolean> = _secretsUnlocked.asStateFlow()
+
+    private val _qrProfileId = MutableStateFlow<Long?>(null)
+
+    /** The profile whose QR code is on screen. */
+    val qrProfileId: StateFlow<Long?> = _qrProfileId.asStateFlow()
+
+    /** Has to be followed by [onConfirmed] or [onConfirmationFailed]. */
+    fun requestConfirmation(action: Guarded) {
+        pendingConfirmation = action
+    }
+
+    fun onConfirmed() {
+        val action = pendingConfirmation ?: return
+        pendingConfirmation = null
+        when (action) {
+            is Guarded.Export -> prepareExport(action.profileIds)
+            is Guarded.ShowQrCode -> _qrProfileId.value = action.profileId
+            Guarded.RevealSecrets -> _secretsUnlocked.value = true
+        }
+    }
+
+    fun onConfirmationFailed(message: String?) {
+        pendingConfirmation = null
+        message?.let { report("Not confirmed", it) }
+    }
+
+    /** Hides whatever was unlocked: the screen was left, or the app went to the background. */
+    fun lockSecrets() {
+        _secretsUnlocked.value = false
+        _qrProfileId.value = null
+    }
+
+    fun dismissQrCode() {
+        _qrProfileId.value = null
+    }
+
+    // -- writing files --------------------------------------------------------------------
+
+    /** Asks the screen to open the "save as" dialog. */
+    data class ExportRequest(val fileName: String, val isArchive: Boolean)
+
+    private val _exportRequest = MutableStateFlow<ExportRequest?>(null)
+    val exportRequest: StateFlow<ExportRequest?> = _exportRequest.asStateFlow()
+
+    private fun prepareExport(ids: List<Long>) {
+        scope.launch {
+            val profiles = ids.mapNotNull { repository.byId(it) }
+            if (profiles.isEmpty()) return@launch
+            // The dialog is another app, during which this one may be recreated or killed.
+            savedState[KEY_PENDING_EXPORT] = profiles.map { it.id }.toLongArray()
+            _exportRequest.value = profiles.singleOrNull()
+                ?.let { ExportRequest(ConfigExporter.fileName(it), isArchive = false) }
+                ?: ExportRequest(ConfigExporter.ZIP_FILE_NAME, isArchive = true)
+        }
+    }
+
+    fun onExportDialogOpened() {
+        _exportRequest.value = null
+    }
+
+    fun cancelExport() {
+        savedState.remove<LongArray>(KEY_PENDING_EXPORT)
+    }
+
+    /** Writes what the export dialog was opened for into the file the user picked. */
+    fun writeExport(open: () -> OutputStream?) {
+        val ids = savedState.remove<LongArray>(KEY_PENDING_EXPORT)
+        write("Export", open) { out ->
+            val profiles = ids.orEmpty().map { id ->
+                repository.byId(id) ?: throw IOException("A tunnel is no longer there.")
+            }
+            when (profiles.size) {
+                0 -> throw IOException("The app no longer knows what was to be exported.")
+                1 -> out.write(ConfigExporter.toConfText(profiles.single()).toByteArray())
+                else -> ConfigExporter.toZip(profiles, out)
+            }
+        }
+    }
+
+    fun writeLog(open: () -> OutputStream?) =
+        write("Saving the log", open) { it.write(LogBuffer.asText().toByteArray()) }
+
+    /**
+     * The file already exists by now, since the dialog created it. So every way this can go wrong
+     * leaves something behind that looks like a backup, and the user has to be told it is not.
+     */
+    private fun write(
+        what: String,
+        open: () -> OutputStream?,
+        content: suspend (OutputStream) -> Unit,
+    ) {
+        scope.launch {
+            try {
+                withContext(io) {
+                    val out = open() ?: throw IOException("The file could not be opened.")
+                    out.use { content(it) }
+                }
+                LogBuffer.appendInternal("$what: done")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                report("$what failed", "${e.message ?: e} The file is not usable, try again.")
+            }
+        }
+    }
+
+    private fun LongArray?.orEmpty(): LongArray = this ?: LongArray(0)
 
     // -- the editor ---------------------------------------------------------------------
 
     /**
      * What the editor currently holds, or null when it is not open.
      *
-     * In the `SavedStateHandle` rather than a `remember` in the composable, and that is the fix
-     * for a reported bug rather than tidiness. It used to live in `WgTunApp` as
+     * In here rather than a `remember` in the composable, and that is the fix for a reported bug
+     * rather than tidiness. It used to live in `WgTunApp` as
      * `editorForm ?: FormState.from(...).also { editorForm = it }` — a state write during
      * composition. Saving set it back to null *synchronously* while the database write was still
      * in flight, so the very next recomposition re-seeded the editor from the profile as it was
@@ -164,8 +334,47 @@ internal class MainViewModel(
      * which is why it looked like the first save had done nothing and the second one worked.
      *
      * Nothing writes it during composition now, and it is only cleared once the save has landed.
+     *
+     * The saved state only gets [EditorState]'s excerpt of it, without the secrets.
      */
-    val editorForm: StateFlow<FormState?> = savedState.getStateFlow(KEY_EDITOR_FORM, null)
+    val editorForm: StateFlow<FormState?> get() = _editorForm
+
+    private val _editorForm = MutableStateFlow<FormState?>(null)
+
+    /** What the editor was opened with, to tell edits from what is safely stored. */
+    private var storedForm: FormState = FormState()
+
+    private fun setEditorForm(form: FormState?) {
+        _editorForm.value = form
+        if (form == null) savedState.remove<Bundle>(KEY_EDITOR)
+        else savedState[KEY_EDITOR] = EditorState.save(form, storedForm)
+    }
+
+    private fun restoreEditor(editor: Screen.Editor) {
+        val saved = savedState.get<Bundle>(KEY_EDITOR)
+        scope.launch {
+            val stored = load(editor.profileId)
+            if (stored == null || saved == null) {
+                goBack()
+                return@launch
+            }
+            storedForm = stored
+            val (form, lost) = EditorState.restore(saved, stored)
+            setEditorForm(form)
+            if (lost.isNotEmpty()) {
+                report(
+                    "Check your changes",
+                    "Android closed the app while you were editing. Secrets are never kept " +
+                        "outside the app, so these are not what you had entered: " +
+                        lost.joinToString(", ") + ".",
+                )
+            }
+        }
+    }
+
+    /** @return null if there is no such profile */
+    private suspend fun load(id: Long): FormState? =
+        if (id == Screen.NEW_PROFILE_ID) newForm() else repository.byId(id)?.let(FormState::from)
 
     /**
      * Loads [id] into the editor and navigates there — in that order, so the screen never
@@ -177,31 +386,43 @@ internal class MainViewModel(
      */
     fun openEditor(id: Long) {
         scope.launch {
-            savedState[KEY_EDITOR_FORM] = if (id == Screen.NEW_PROFILE_ID) {
-                newForm()
-            } else {
-                FormState.from(repository.byId(id) ?: Profile())
-            }
+            storedForm = load(id) ?: return@launch
+            setEditorForm(storedForm)
             navigateTo(Screen.Editor(id))
         }
     }
 
-    fun updateEditorForm(form: FormState) {
-        savedState[KEY_EDITOR_FORM] = form
-    }
+    fun updateEditorForm(form: FormState) = setEditorForm(form)
 
-    /** Persists what the editor holds, then — and only then — lands on its detail view. */
-    fun saveEditor() {
+    /**
+     * Persists what the editor holds, then — and only then — lands on its detail view.
+     *
+     * @param runningProfileId the profile a tunnel is up with, if any. Saving does not touch that
+     *        tunnel, so [restartOffer] is raised if this is the one that was edited.
+     */
+    fun saveEditor(runningProfileId: Long? = null) {
         val form = editorForm.value ?: return
         scope.launch {
-            val id = repository.save(form.toProfile())
-            savedState[KEY_EDITOR_FORM] = null
+            val before = repository.byId(form.id)
+            val profile = form.toProfile()
+            val id = repository.save(profile)
+            setEditorForm(null)
             replaceWith(Screen.Detail(id))
+            if (id == runningProfileId && profile != before) _restartOffer.value = id
         }
     }
 
+    private val _restartOffer = MutableStateFlow<Long?>(null)
+
+    /** A profile that was changed while its tunnel is up, which goes on with the old values. */
+    val restartOffer: StateFlow<Long?> = _restartOffer.asStateFlow()
+
+    fun dismissRestartOffer() {
+        _restartOffer.value = null
+    }
+
     fun cancelEditor() {
-        savedState[KEY_EDITOR_FORM] = null
+        setEditorForm(null)
         goBack()
     }
 
@@ -214,8 +435,11 @@ internal class MainViewModel(
      * `wgFormEdited = true` so the generated key is what gets written on save. It also means
      * saving is refused until a peer has a public key, which is correct — a tunnel with an
      * interface and nothing to talk to is not a tunnel.
+     *
+     * Certificate verification is on here and only here. [Profile] and [FormState] keep "off" as
+     * their default, because that is what a stored or imported profile without the setting means.
      */
-    private fun newForm(): FormState = FormState(name = "").withWgForm(
+    private fun newForm(): FormState = FormState(name = "", tlsVerify = true).withWgForm(
         WgConfigForm(privateKey = WgConfigForm.generatePrivateKey())
     )
 
@@ -267,14 +491,24 @@ internal class MainViewModel(
         importText { ConfigImporter.import(text.byteInputStream(), displayName) }
     }
 
+    /**
+     * The file path. [read] opens the document as well, so that one which cannot be opened is
+     * reported like one that cannot be understood.
+     */
+    fun importDocument(read: () -> ImportResult) = importText(read)
+
     private fun importText(read: () -> ImportResult) {
         _importError.value = null
         scope.launch {
-            runCatching(read)
+            runCatching { withContext(io) { read() } }
+                .onFailure { if (it is CancellationException) throw it }
                 .onSuccess { result ->
                     if (result.usable.isNotEmpty()) saveAll(result.usable)
                     // Silence only when everything was taken and nothing needs explaining.
-                    if (result.skipped.isNotEmpty() || result.usable.size != result.tunnels.size) {
+                    if (result.skipped.isNotEmpty() ||
+                        result.usable.size != result.tunnels.size ||
+                        result.usable.any { it.wstunnel?.remarks().orEmpty().isNotEmpty() }
+                    ) {
                         _importResult.value = result
                     }
                     if (result.isEmpty) {
@@ -300,10 +534,43 @@ internal class MainViewModel(
         _importError.value = null
     }
 
+    // Last, because what is launched here may run at once and needs everything above to exist.
+    init {
+        // The editor is open but empty: the process was gone in the meantime.
+        (Screen.of(backStack.value.last()) as? Screen.Editor)?.let(::restoreEditor)
+
+        scope.launch {
+            // The list is allowed to be empty -- an empty state is a better first impression than
+            // a "Default" profile nobody asked for -- but the legacy migration must still run.
+            try {
+                repository.migrateLegacySettingsIfNeeded()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                report(
+                    "Earlier settings not taken over",
+                    "They are still there, and this is tried again the next time the app starts. " +
+                        "Reason: ${e.message}",
+                )
+            }
+        }
+    }
+
     companion object {
         private const val KEY_BACK_STACK = "backStack"
         private const val KEY_SELECTION = "selection"
-        private const val KEY_EDITOR_FORM = "editorForm"
+        private const val KEY_EDITOR = "editor"
+        private const val KEY_PENDING_START = "pendingStart"
+        private const val KEY_PENDING_EXPORT = "pendingExport"
+
+        /**
+         * The name this ViewModel and its saved state go by.
+         *
+         * Fixed rather than derived from the class, whose name changes from one release build to
+         * the next. And not the one earlier versions used: their state contains a serialised form
+         * under a class name that no longer exists, and merely looking at it would crash.
+         */
+        const val KEY = "main-v2"
 
         fun factory(context: Context): ViewModelProvider.Factory {
             val application = context.applicationContext

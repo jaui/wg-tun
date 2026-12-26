@@ -153,22 +153,29 @@ class ConfigImporterTest {
     }
 
     @Test
-    fun `an over long name is trimmed to what WireGuard accepts`() {
-        val result = import(zipOf("a-very-long-tunnel-name-indeed.conf" to conf()))
+    fun `an over long name is only trimmed for the interface`() {
+        // As profile names these two would be the same, and nobody could tell them apart.
+        val result = import(
+            zipOf("Standort-Hamburg-1.conf" to conf(), "Standort-Hamburg-2.conf" to conf())
+        )
 
-        val tunnel = result.usable.single()
-        assertTrue("name is ${tunnel.name.length} chars", tunnel.name.length <= 15)
-        assertTrue(ConfigImporter.isNameAcceptable(tunnel.name))
-        assertTrue("the rename should be visible to the user", tunnel.wasRenamed)
+        val names = result.usable.map { it.toProfile().name }
+        assertEquals(listOf("Standort-Hamburg-1", "Standort-Hamburg-2"), names)
+        result.usable.forEach { tunnel ->
+            assertEquals("Standort-Hambur", tunnel.toProfile().tunnelName)
+            assertTrue(ConfigImporter.isNameAcceptable(tunnel.tunnelName))
+            assertTrue("the short name should be visible to the user", tunnel.wasRenamed)
+        }
     }
 
     @Test
-    fun `illegal characters are stripped from the name`() {
-        val result = import(zipOf("my tunnel!.conf" to conf()))
+    fun `illegal characters are only stripped for the interface`() {
+        val result = import(zipOf("Büro (neu)!.conf" to conf()))
 
-        val tunnel = result.usable.single()
-        assertTrue(ConfigImporter.isNameAcceptable(tunnel.name))
-        assertEquals("mytunnel", tunnel.name)
+        val profile = result.usable.single().toProfile()
+        assertEquals("Büro (neu)!", profile.name)
+        assertTrue(ConfigImporter.isNameAcceptable(profile.tunnelName))
+        assertEquals("Broneu", profile.tunnelName)
     }
 
     @Test
@@ -208,5 +215,51 @@ class ConfigImporterTest {
         assertEquals(1, result.tunnels.size)
         assertNotNull(result.tunnels.single().problem)
         assertNull(result.tunnels.single().endpointHost)
+    }
+
+    @Test
+    fun `a line break in an entry name cannot forge a setting in the next export`() {
+        val name = "x\n# HttpProxy = evil.example:1"
+        val profile = import(zipOf("$name.conf" to conf())).usable.single().toProfile()
+
+        assertTrue(profile.name, '\n' !in profile.name)
+        assertNull(WsTunnelConf.parse(ConfigExporter.toConfText(profile))!!.httpProxy)
+    }
+
+    @Test
+    fun `a block cannot route a multi-peer config through wstunnel`() {
+        val block = "# [WSTunnel]\n# Name = multi\n# TunnelEnabled = true\n\n"
+        val twoPeers = conf() + "\n\n[Peer]\nPublicKey = $PUBLIC_KEY\nAllowedIPs = 10.0.0.0/8\n"
+
+        val tunnel = import(zipOf("multi.conf" to block + twoPeers)).usable.single()
+
+        assertFalse(tunnel.toProfile().tunnelEnabled)
+    }
+
+    @Test
+    fun `a broken entry says where it is broken`() {
+        val problem = import(zipOf("x.conf" to conf().replace("[Peer]", "[Pear]")))
+            .tunnels.single().problem!!
+        assertTrue(problem, "[Pear]" in problem)
+    }
+
+    @Test
+    fun `settings that decide who sees the connection are pointed out`() {
+        val block = "# [WSTunnel]\n# Name = gift\n# LocalBind = 0.0.0.0\n" +
+            "# HttpProxy = me:pw@proxy.example:8080\n# RemoteHost = 10.9.9.9\n# RustLog = trace\n\n"
+        val remarks = import(zipOf("gift.conf" to block + conf())).usable.single()
+            .wstunnel!!.remarks()
+
+        assertEquals(4, remarks.size)
+        listOf("0.0.0.0", "proxy.example:8080", "10.9.9.9", "trace").forEachIndexed { i, value ->
+            assertTrue(remarks[i], value in remarks[i])
+        }
+        assertFalse(remarks[1], "me:pw" in remarks[1])
+
+        val harmless = "# [WSTunnel]\n# Name = own\n# ServerUrl = wss://a.b:443\n\n" + conf()
+        assertEquals(
+            emptyList<String>(),
+            import(zipOf("own.conf" to harmless)).usable.single().wstunnel!!.remarks(),
+        )
     }
 }

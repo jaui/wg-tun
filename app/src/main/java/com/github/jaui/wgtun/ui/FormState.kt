@@ -5,17 +5,12 @@ import com.github.jaui.wgtun.data.Profile
 import com.github.jaui.wgtun.data.WgConfigForm
 import com.github.jaui.wgtun.tunnel.WgConfigTransformer
 import com.github.jaui.wgtun.tunnel.WgTunnel
-import java.io.Serializable
 
 /**
  * String-backed mirror of [Profile], so a half-typed number does not have to be a valid Int.
  *
  * Every numeric field falls back to the profile default when it cannot be parsed; the real
  * complaint comes from [Profile.validationError], which the editor shows before saving.
- *
- * `Serializable` so the editor's unsaved state can live in a `SavedStateHandle` and survive a
- * rotation. Plain `Serializable` rather than `@Parcelize`: it costs no Gradle plugin, and this is
- * one small object written once per configuration change, not a hot path.
  */
 internal data class FormState(
     val id: Long = 0,
@@ -49,10 +44,12 @@ internal data class FormState(
      * does [wgForm] become the source of truth.
      */
     val wgFormEdited: Boolean = false,
+    /** Whether [wgConfig] was typed over here, as opposed to being what is stored. */
+    val wgConfigEdited: Boolean = false,
 
     val mtu: String = WgConfigTransformer.TUNNELLED_MTU.toString(),
     val tunnelEnabled: Boolean = true,
-) : Serializable {
+) {
 
     /**
      * The network interface's name, derived from [name].
@@ -95,13 +92,18 @@ internal data class FormState(
             wgConfigOriginal = effectiveWgConfig,
             tunnelName = tunnelName,
             mtu = mtu.toIntOrNull() ?: defaults.mtu,
-            tunnelEnabled = tunnelEnabled,
+            tunnelEnabled = isTunnelled,
         )
     }
 
     /** Replaces the raw config text, re-deriving the structured view from it. */
     fun withRawConfig(text: String): FormState =
-        copy(wgConfig = text, wgForm = WgConfigForm.from(text), wgFormEdited = false)
+        copy(
+            wgConfig = text,
+            wgForm = WgConfigForm.from(text),
+            wgFormEdited = false,
+            wgConfigEdited = true,
+        )
 
     /** Records an edit to a structured field, which makes [wgForm] the source of truth. */
     fun withWgForm(form: WgConfigForm): FormState = copy(wgForm = form, wgFormEdited = true)
@@ -121,19 +123,48 @@ internal data class FormState(
     /**
      * Everything [Profile.validationError] complains about, plus the WireGuard half.
      *
-     * The WireGuard half is checked against [tunnelEnabled], because the one-peer rule is a
+     * The WireGuard half is checked against [isTunnelled], because the one-peer rule is a
      * wstunnel constraint rather than a WireGuard one — see [WgConfigForm.validationError].
+     *
+     * Only checked once it has been touched, by field or as text. What was stored before keeps
+     * being saveable, so that an old broken config does not stand in the way of a rename.
      */
-    fun validationError(): String? =
-        toProfile().validationError()
-            ?: (if (wgFormEdited) wgForm?.validationError(tunnelled = tunnelEnabled) else null)
+    fun validationError(): String? = toProfile().validationError() ?: when {
+        wgFormEdited && wgForm != null -> wgForm.validationError(tunnelled = isTunnelled)
+        wgConfigEdited -> wgConfigProblem()
+        else -> null
+    }
+
+    /**
+     * Why WireGuard would refuse [effectiveWgConfig] at start time, or null if it would not.
+     *
+     * Goes through the very transformation a start applies, so nothing is reported that a direct
+     * profile has no trouble with.
+     */
+    fun wgConfigProblem(): String? {
+        val text = effectiveWgConfig
+        if (text.isBlank()) return null
+        return runCatching {
+            if (isTunnelled) {
+                WgConfigTransformer.tunnelled(
+                    text,
+                    localPort.toIntOrNull() ?: Profile().localPort,
+                    "x.y.z",
+                    mtu.toIntOrNull() ?: WgConfigTransformer.TUNNELLED_MTU,
+                )
+            } else {
+                WgConfigTransformer.verbatim(text)
+            }
+        }.exceptionOrNull()?.let(WgConfigTransformer::describe)
+    }
 
     /** Whether routing through wstunnel is even possible, given how many peers there are. */
     val canTunnel: Boolean get() = (wgForm?.configuredPeers ?: 1) <= 1
 
-    companion object {
-        private const val serialVersionUID = 1L
+    /** What the switch shows and what gets saved: the wish, as far as it can be granted. */
+    val isTunnelled: Boolean get() = tunnelEnabled && canTunnel
 
+    companion object {
         fun from(profile: Profile) = FormState(
             id = profile.id,
             name = profile.name,

@@ -45,8 +45,10 @@ flowchart TD
 5. Grant the battery-optimisation exemption from *Settings*, or Android will eventually kill the
    transport in the background.
 
-A quick-settings tile toggles the active profile. Add it from the tile editor in the shade; if
-VPN consent has not been granted yet it opens the app, because a tile cannot show that dialog.
+A quick-settings tile switches the active profile on and off and shows its name. Add it from the
+tile editor in the shade; if VPN consent has not been granted yet it opens the app, because a tile
+cannot show that dialog. On a locked device, switching *on* works right away, switching *off* asks
+for the device to be unlocked first — otherwise anyone holding the phone could drop the protection.
 
 ### Screens
 
@@ -59,14 +61,15 @@ thing:
 | **Detail** | read-only cards: *Interface*, ***wstunnel***, one per *Peer* — with live counters while the tunnel is up — and last the whole thing as text; overflow shows the QR code, exports, or deletes |
 | **Editor** | the same cards, editable, plus a collapsed *Raw configuration* field |
 | **Log** | wstunnel's output and the app's own notes, with ANSI colours rendered |
-| **Settings** | export all, log, battery optimisation, version |
+| **Settings** | export all, log, blocking traffic after a failure, battery optimisation, version |
 
-Three things differ from the original on purpose. The *wstunnel* card has no counterpart there —
-it is a third section of the configuration. The running row shows *what* the tunnel is doing (`Connecting…`, `Transport up`,
-`Transport lost, reconnecting…`), because wg-tun has states between off and on that belong where
-the user is looking rather than only in the log. And the detail screen ends with the whole
-configuration as text — collapsed, and showing the *export* form, comment block included, so the
-format is checkable rather than something to take on trust.
+Three things differ from the original on purpose. The *wstunnel* card has no counterpart there — it
+is a third section of the configuration. The running row and the detail screen show *what* the
+tunnel is doing (`Connecting…`, `Transport up`, `Transport lost, reconnecting…`) or why it failed,
+because wg-tun has states between off and on that belong where the user is looking rather than only
+in the log. And the detail screen ends with the whole configuration as text — collapsed, and
+showing the *export* form, comment block included, so the format is checkable rather than something
+to take on trust.
 
 ### Is it actually working?
 
@@ -111,7 +114,11 @@ only way to check they had survived would have been to switch the transport back
 **Only one profile can be active at a time.** That is not a policy choice: `GoBackend` tears down
 a running tunnel before bringing up another, and Android permits a single `VpnService`. The
 active profile is therefore stored once, rather than as a per-row flag that could contradict
-itself.
+itself. It is the one that was switched on last, and what the tile starts; adding or importing
+another profile does not change it. Switching on a second profile stops the first.
+
+Editing the running profile does not touch its tunnel. The app offers to restart it after saving.
+Deleting it stops the tunnel first.
 
 A single configuration from an earlier version is migrated into the profile table on first
 launch, so an upgrade does not silently present an empty app.
@@ -120,8 +127,13 @@ launch, so an upgrade does not silently present an empty app.
 
 The ZIP export is flat — one `.conf` per tunnel, file name = tunnel name. Every entry is parsed
 with the WireGuard library's own parser; a broken one is reported next to the others instead of
-failing the import, and names are trimmed to WireGuard's rules (15 characters from
-`[a-zA-Z0-9_=+.-]`) with the rename shown.
+failing the import. The profile keeps the file's name as it is; only the network interface's name
+is trimmed to WireGuard's rules (15 characters from `[a-zA-Z0-9_=+.-]`).
+
+A file from somebody else can carry transport settings as well (see below). They are applied, and
+the ones that decide who gets to see the connection — a local bind address other devices can
+reach, a proxy, a forwarding target other than the server itself, a log level — are listed after
+the import.
 
 | Field | Value | Why |
 |---|---|---|
@@ -151,7 +163,9 @@ so they are imported as direct profiles instead of being refused.
 
 Exports come back out in the same shape they went in: a flat ZIP, one `.conf` per profile, plus
 a single-`.conf` and a QR-code route for one profile at a time. All of them are gated behind
-`BiometricPrompt` — an export carries every private key, and on wg-tun also the path prefix.
+`BiometricPrompt` — an export carries every private key, and on wg-tun also the path prefix. So is
+showing the configuration as text, which is the same thing on screen. A device without any screen
+lock has nothing to ask for and is not held up.
 
 The wstunnel settings ride along as a block of **comments** at the top of the file:
 
@@ -202,14 +216,44 @@ stateDiagram-v2
     WS_UP --> STOPPING: stop
     WG_UP --> STOPPING: stop
     DEGRADED --> STOPPING: stop
+    WG_UP --> FAILED: Android took the VPN away
+    STARTING --> BLOCKED: failed, blocking switched on
+    BLOCKED --> STOPPING: stop
+    BLOCKED --> FAILED: Android took the VPN away
     STOPPING --> IDLE
-    FAILED --> IDLE: next start
+    FAILED --> STARTING: next start
 ```
 
 `WS_UP` is a resting state, not just a step: without a WireGuard config the app is a pure
 transport. In `DEGRADED` the WireGuard interface is deliberately **left up** — its endpoint is
 loopback, so it resumes by itself once the transport returns, and tearing it down would drop
 every connection over an outage that is usually momentary.
+
+`BLOCKED` is only reached with *Block traffic if the tunnel fails* switched on, see the next
+section.
+
+### When the tunnel is gone
+
+What happens to your traffic depends on how the tunnel ended:
+
+| What happened | Traffic the tunnel would have carried |
+|---|---|
+| wstunnel died or cannot reach the server | held back until the connection returns |
+| the tunnel failed for good (`FAILED`) | **goes out unprotected**, unless blocking is switched on |
+| another VPN app took over, or VPN was disconnected in Android's dialog | **goes out unprotected**, always |
+| the app was swiped out of the recents list | the tunnel is switched off: **goes out unprotected** |
+| Android killed the app, or the device was restarted | **goes out unprotected** until you switch it on again |
+
+**Block traffic if the tunnel fails** in *Settings* covers the second row, and only that one. It is
+off by default. When a tunnel with a WireGuard config fails, for example because its local port is
+taken, the app replaces it with an interface that claims the same addresses and apps and has nobody
+at the other end. If the tunnel carries all traffic, the device is then offline until you switch
+the tunnel off, in the app, with the tile, or from the notification. The setting is read when a
+tunnel is started. While one is still starting, or being restarted, nothing is held back.
+
+Android's own *Always-on VPN* and *Block connections without VPN* are not supported: Android would
+start the app's VPN service, but no tunnel comes up from that. With the second switched on, the
+device has no connection until you start the tunnel yourself.
 
 ---
 
@@ -233,18 +277,28 @@ Without it the binary stays compressed inside the APK and is never unpacked — 
 execute. This is the authoritative setting; `android:extractNativeLibs` in the manifest is
 redundant and AGP warns about it.
 
-### TLS certificate verification is off by default
+### TLS certificate verification needs Android's CAs
 
-wstunnel does not verify the server certificate unless `--tls-verify-certificate` is passed, and
-this app follows that default. Measured, not assumed: with the flag, wstunnel loops forever on
-`Doing TLS handshake` and never completes the upgrade; the identical run without it connects on
-the first attempt.
+New profiles verify the server's certificate. Imported ones, and those from before this was the
+default, keep the setting they came with, which is usually *off*.
 
-Defaulting it on would therefore break existing setups. It is defensible here in a way it would
-not be for an ordinary HTTPS client — WireGuard inside the tunnel authenticates and encrypts end
-to end, so the transport's TLS is not the security boundary. An attacker who intercepts it still
-cannot read or forge VPN traffic, but they can confirm and disrupt the tunnel, so switch it on
-for servers whose certificate actually validates.
+**Without verification, the path prefix is up for grabs.** Whoever sits between the device and the
+server — in the kind of network this app is made for — can pose as the server and is sent the
+prefix in the upgrade request. It is the only thing keeping strangers off the wstunnel server, and
+they can use the server with it from then on. What they cannot do is read or forge VPN traffic:
+WireGuard inside the tunnel authenticates and encrypts end to end.
+
+wstunnel looks for CA certificates where a Linux distribution keeps them. Android keeps them
+somewhere else, so on its own it finds none, trusts nobody, and with `--tls-verify-certificate`
+loops forever on `Doing TLS handshake` without an error — for any server, valid certificate or
+not. `SystemCertificates` therefore writes the CAs this device trusts, including any you added
+yourself, to a file in the app's private directory on every start, and passes it on as
+`SSL_CERT_FILE`.
+
+A certificate that really cannot be verified still ends in that silent loop. The app recognises it
+by the repeated handshakes and says so (not for a TCP forward, where many handshakes are normal).
+For a server with a self-signed certificate, either switch verification off in the profile or
+install its CA in Android's settings.
 
 ### The app cannot measure its own tunnel
 
@@ -300,8 +354,10 @@ Two tasks in the `distribution` group, the second building on the first:
 .\gradlew.bat :app:releaseToGithub   # APK plus R8 mapping as a GitHub release
 ```
 
-Both refuse to run on a dirty working tree, because the short hash in the file name would then
-name a commit that does not contain the build.
+Both refuse to run with uncommitted changes, because the short hash in the file name would then
+name a commit that does not contain the build. New files only count in `app/` and `gradle/`; a
+Syncthing marker elsewhere does not stand in the way. And both need the signing key: an unsigned
+APK is not published.
 
 `releaseToGithub` tags `v<version>` at the exact commit it built and attaches two assets: the APK,
 and R8's mapping file zipped. The release build is minified, so a stack trace without that file
@@ -316,8 +372,8 @@ gh release download v<version> --pattern "*-mapping.zip"
 The task needs the [GitHub CLI](https://cli.github.com/) authenticated (`gh auth status`) and
 nothing else — the token lives in the OS keyring, so no credentials file is needed in the project
 at all. The signing key stays local: the APK is signed before any of this runs, and only finished
-files are uploaded. Re-running for a version that already has a release
-replaces the assets rather than failing.
+files are uploaded. Re-running for a version that already has a release replaces the assets, as
+long as it is the same commit. From another commit it fails, and the version has to be raised.
 
 Since the asset name carries the hash, the download URL changes with every release.
 [Obtainium](https://github.com/ImranR98/Obtainium) handles that by selecting the asset with a
@@ -347,9 +403,9 @@ and `x86_64` would require cross-compiling wstunnel from its Rust sources.
 .\gradlew.bat :app:connectedDebugAndroidTest  # the same UI tests, plus device-only ones
 ```
 
-Roughly 220 JVM tests and 38 instrumented. The Compose UI tests live in `app/src/sharedTest/java`
-and are compiled into **both** variants, so one body of tests covers the fast JVM loop and the
-real runtime. With AGP 9 the shared directory has to be wired up via
+Roughly 360 JVM tests and 160 instrumented, 143 of them the same ones. The Compose UI tests live in
+`app/src/sharedTest/java` and are compiled into **both** variants, so one body of tests covers the
+fast JVM loop and the real runtime. With AGP 9 the shared directory has to be wired up via
 `sourceSets[...].kotlin.srcDir` — hanging it off `.java` is accepted silently but the tests then
 never run, and the build still reports success.
 
@@ -364,13 +420,15 @@ itself when they are absent — that directory is gitignored because it holds li
 
 `RealServerE2ETest` is the only test that proves the whole chain: it waits for wireguard-go to
 report an actual handshake and non-zero received bytes. It skips unless a server and config are
-supplied, and never writes the config to the app's DataStore, so no key material is left behind.
+supplied, and never stores the config, neither in Room nor in DataStore, so no key material is left
+behind.
 
 ```powershell
 $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes('C:\dev\wg-tun\config\wg.conf'))
 adb shell "am instrument -w \
   -e class com.github.jaui.wgtun.tunnel.RealServerE2ETest \
   -e serverUrl 'wss://<host>:443' -e wgConfigB64 '$b64' -e mtu 1280 \
+  -e pathPrefix '<prefix, if the server has one>' \
   com.github.jaui.wgtun.debug.test/androidx.test.runner.AndroidJUnitRunner"
 adb logcat -d -s E2E:I
 ```
@@ -458,7 +516,8 @@ re-measured rather than argued about.
 | Updating the bundled wstunnel binary | Manual: `tools/fetch-wstunnel.ps1` fetches a named version. Nothing watches upstream for new releases. |
 | A Kotlin wstunnel client instead of the binary | Would save roughly 15 MB of APK, but means reimplementing the JWT path authentication and wstunnel's deviations from RFC 6455. Not attempted. |
 | More than one profile active at once | One today. The question was never settled, because nothing has needed it. |
-| An automated test for `TunnelTileService` | Still manual on purpose — driving system dialogs costs more than the tile is worth. |
+| An automated test for `TunnelTileService` | The decision behind a tap is tested (`TileActionTest`). The rest is still manual on purpose — driving system dialogs costs more than the tile is worth. |
+| Android's *Always-on VPN* | Not supported, see [When the tunnel is gone](#when-the-tunnel-is-gone). `GoBackend.setAlwaysOnCallback` would be the way in, but it changes when a tunnel starts without being asked. |
 | Should the service survive being killed? | `onStartCommand` returns `START_NOT_STICKY`, so a tunnel the system kills under memory pressure stays down, silently. `START_STICKY` would need `onStartCommand` to cope with a null intent and decide for itself whether the tunnel was meant to be up. Never settled. |
 | A coverage target that means something | Only meaningful against the pure logic (`Profile`, `ConfigImporter`, `WgConfigTransformer`, `TunnelOrchestrator`), not against the total, which the Android glue drags down. |
 
@@ -491,16 +550,22 @@ appearance, and mostly generate maintenance.
 | `data/WsTunnelConf.kt` | the `# [WSTunnel]` comment block, in both directions |
 | `data/WgConfigForm.kt` | a WireGuard config as editable fields, via the official builders |
 | `data/QrCode.kt` | encoding a profile, and reading one out of a picked image |
+| `data/AppSettings.kt` | settings that apply to the app rather than to a profile |
+| `data/LogRedactor.kt` | takes a profile's secrets out of wstunnel's output |
 | `data/ProfileRepository.kt` | profile store plus the single active-profile pointer |
 | `data/LegacySettings.kt` | one-time migration from the pre-profile DataStore |
 | `tunnel/WstunnelProcess.kt` | child process, output pump, ready marker, orphan cleanup |
+| `tunnel/WstunnelOutput.kt` | what is read out of wstunnel's log: the ready marker, a stuck handshake |
+| `tunnel/SystemCertificates.kt` | hands Android's CAs to wstunnel |
 | `tunnel/WgConfigTransformer.kt` | the rewrite table above |
 | `tunnel/TunnelOrchestrator.kt` | the state machine, with no Android in it |
 | `tunnel/PeerStatistics.kt` | the counters, flattened away from the backend's own types |
 | `ui/StatisticsFormat.kt` | binary units and handshake ages, testable without a screen |
 | `service/TunnelService.kt` | intents, foreground service, notification |
-| `service/TunnelTileService.kt` | quick-settings tile |
-| `ui/MainViewModel.kt` | navigation stack, selection, imports — all through `SavedStateHandle` |
+| `service/TunnelTileService.kt` | quick-settings tile; what a tap does is in `TileAction.kt` |
+| `ui/MainViewModel.kt` | navigation stack, selection, editor, import and export |
+| `ui/EditorState.kt` | unsaved edits across the death of the process, minus the secrets |
+| `ui/BiometricGate.kt` | the confirmation in front of everything that shows a key |
 | `ui/WgTunApp.kt` | the launchers, the dialogs, and what needs a `Context` |
 | `ui/screen/` | list, detail, editor, log, settings |
 | `ui/` | the cards those screens are built from |

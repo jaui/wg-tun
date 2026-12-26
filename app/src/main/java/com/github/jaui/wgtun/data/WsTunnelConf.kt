@@ -51,6 +51,31 @@ data class WsTunnelSettings(
         mtu = mtu ?: profile.mtu,
         tunnelEnabled = tunnelEnabled ?: profile.tunnelEnabled,
     )
+
+    /**
+     * What somebody should know before using a file they were given.
+     *
+     * These settings do what they say, but they are easily overlooked in the editor and decide who
+     * gets to see the connection.
+     */
+    fun remarks(): List<String> = buildList {
+        if (!localBind.isNullOrBlank() && localBind !in LOOPBACK_NAMES) {
+            add("listens on $localBind, so other devices may be able to use the tunnel")
+        }
+        if (!httpProxy.isNullOrBlank()) {
+            add("connects through the proxy ${LogRedactor.withoutUserInfo(httpProxy)}")
+        }
+        if (!remoteHost.isNullOrBlank() && remoteHost !in LOOPBACK_NAMES) {
+            add("asks the server to forward to $remoteHost")
+        }
+        if (!rustLog.isNullOrBlank() && rustLog != Profile().rustLog) {
+            add("sets the log level to $rustLog")
+        }
+    }
+
+    private companion object {
+        val LOOPBACK_NAMES = setOf(Profile.LOOPBACK, "localhost", "::1", "[::1]")
+    }
 }
 
 /**

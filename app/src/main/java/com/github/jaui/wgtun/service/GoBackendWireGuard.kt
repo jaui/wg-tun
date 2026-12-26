@@ -12,7 +12,9 @@ import com.wireguard.android.backend.BackendException
 import com.wireguard.android.backend.GoBackend
 import com.wireguard.android.backend.Tunnel
 import com.wireguard.config.BadConfigException
+import com.wireguard.config.Config
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /**
@@ -32,12 +34,20 @@ internal class GoBackendWireGuard(
 
     private companion object {
         const val TAG = "GoBackendWireGuard"
+
+        /**
+         * How long to leave alone after a tunnel has come down.
+         *
+         * `GoBackend` stops its `VpnService` without waiting for it. An interface established
+         * before that service is really gone is destroyed along with it.
+         */
+        const val SERVICE_SETTLE_MS = 500L
     }
 
     /** Recreated per start, so each profile keeps its own interface name. */
     private var tunnel = WgTunnel()
 
-    override suspend fun up(profile: Profile): Unit = withContext(Dispatchers.IO) {
+    override suspend fun up(profile: Profile, onDown: () -> Unit): Unit = withContext(Dispatchers.IO) {
         val config = try {
             if (profile.tunnelEnabled) {
                 WgConfigTransformer.tunnelled(
@@ -52,7 +62,9 @@ internal class GoBackendWireGuard(
                 WgConfigTransformer.verbatim(profile.wgConfigOriginal)
             }
         } catch (e: BadConfigException) {
-            throw TunnelException("The WireGuard config could not be parsed: ${e.message}")
+            throw TunnelException(
+                "The WireGuard config could not be parsed: ${WgConfigTransformer.describe(e)}"
+            )
         } catch (e: IllegalArgumentException) {
             throw TunnelException(e.message ?: "The WireGuard config cannot be tunnelled.")
         }
@@ -64,8 +76,19 @@ internal class GoBackendWireGuard(
             )
         }
 
+        establish(profile, config, onDown)
+    }
+
+    override suspend fun block(profile: Profile, onDown: () -> Unit): Unit = withContext(Dispatchers.IO) {
+        val config = WgConfigTransformer.blocking(profile.wgConfigOriginal, ownPackage, profile.mtu)
+        // Not left to setState, which would put the new interface up right behind the old one.
+        down()
+        establish(profile, config, onDown)
+    }
+
+    private fun establish(profile: Profile, config: Config, onDown: () -> Unit) {
         try {
-            tunnel = WgTunnel(WgTunnel.sanitiseName(profile.tunnelName))
+            tunnel = WgTunnel(WgTunnel.sanitiseName(profile.tunnelName), onDown)
             backend().setState(tunnel, Tunnel.State.UP, config)
         } catch (e: BackendException) {
             throw TunnelException(describe(e))
@@ -75,9 +98,11 @@ internal class GoBackendWireGuard(
     }
 
     override suspend fun down(): Unit = withContext(Dispatchers.IO) {
+        val wasUp = tunnel.state.value == Tunnel.State.UP
+        tunnel.expectDown()
         runCatching { backend().setState(tunnel, Tunnel.State.DOWN, null) }
             .onFailure { Log.w(TAG, "could not bring WireGuard down", it) }
-        Unit
+        if (wasUp) delay(SERVICE_SETTLE_MS)
     }
 
     /**

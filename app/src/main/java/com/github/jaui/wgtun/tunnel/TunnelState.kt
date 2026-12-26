@@ -27,11 +27,21 @@ enum class TunnelState {
      */
     DEGRADED,
 
+    /**
+     * The tunnel failed for good, and the user asked for its traffic to be held back in that
+     * case. An interface without a server behind it swallows everything the tunnel would have
+     * carried, until the tunnel is switched off.
+     */
+    BLOCKED,
+
     STOPPING,
     FAILED,
     ;
 
     val isBusy: Boolean get() = this == STARTING || this == STOPPING
+
+    /** Something is up and has to be switched off, which includes a block. */
     val isActive: Boolean
-        get() = this == STARTING || this == WS_UP || this == WG_UP || this == DEGRADED
+        get() = this == STARTING || this == WS_UP || this == WG_UP || this == DEGRADED ||
+            this == BLOCKED
 }

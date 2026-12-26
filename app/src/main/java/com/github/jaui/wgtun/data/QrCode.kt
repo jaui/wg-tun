@@ -34,13 +34,28 @@ object QrCode {
 
     /** The text encoded in [uri], or null if the image holds no readable code. */
     fun decode(resolver: ContentResolver, uri: Uri): String? {
-        val bitmap = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+        // The size first: a photograph at full resolution takes some 200 MB decoded, which is
+        // more than many devices allow an app, and far more than finding a code in it needs.
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight)
+        }
+        val bitmap = resolver.openInputStream(uri)
+            ?.use { BitmapFactory.decodeStream(it, null, options) }
             ?: return null
         return try {
             decode(bitmap)
         } finally {
             bitmap.recycle()
         }
+    }
+
+    /** How far to shrink an image so that its longer edge is at most twice [ENOUGH_PIXELS]. */
+    internal fun sampleSize(width: Int, height: Int): Int {
+        var sample = 1
+        while (maxOf(width, height) / (sample * 2) >= ENOUGH_PIXELS) sample *= 2
+        return sample
     }
 
     private fun decode(bitmap: Bitmap): String? {
@@ -114,6 +129,9 @@ object QrCode {
         override fun hashCode(): Int =
             (width * 31 + height) * 31 + modules.contentHashCode()
     }
+
+    /** The largest code is 185 modules wide, so this is plenty even if it fills half the photo. */
+    private const val ENOUGH_PIXELS = 1600
 
     /** Four modules of white border, as the QR specification requires for reliable scanning. */
     private const val QUIET_ZONE = 4

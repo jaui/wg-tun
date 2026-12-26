@@ -143,8 +143,8 @@ class ConfigExporterTest {
 
     @Test
     fun `a zip holds one conf per profile, named after it`() {
-        // "Büro" loses its umlaut: the file name is what names the tunnel when a bare .conf is
-        // picked, and WireGuard's name pattern is ASCII only. The real name rides in the block.
+        // "Büro" loses its umlaut: the official app names a tunnel after its file, and WireGuard's
+        // name pattern is ASCII only. The real name rides in the block.
         val entries = zipOf(PROFILE, PROFILE.copy(id = 8, name = "Büro"))
 
         assertEquals(setOf("Zuhause.conf", "B-ro.conf"), entries.keys)
@@ -173,6 +173,18 @@ class ConfigExporterTest {
             setOf("Zuhause", "Buero"),
             result.usable.map { it.toProfile().name }.toSet(),
         )
+    }
+
+    @Test
+    fun `an import is announced under the name the profile gets`() {
+        val out = ByteArrayOutputStream()
+        ConfigExporter.toZip(listOf(PROFILE.copy(name = "Büro")), out)
+
+        val tunnel = ConfigImporter.import(ByteArrayInputStream(out.toByteArray()), null)
+            .usable.single()
+
+        assertEquals("Büro", tunnel.name)
+        assertEquals("Büro", tunnel.toProfile().name)
     }
 
     @Test

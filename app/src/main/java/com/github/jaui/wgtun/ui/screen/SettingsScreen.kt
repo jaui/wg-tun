@@ -35,6 +35,8 @@ import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.github.jaui.wgtun.BuildConfig
+import com.github.jaui.wgtun.ui.SwitchRow
+import com.github.jaui.wgtun.ui.TAG_BLOCK_ON_FAILURE
 import com.github.jaui.wgtun.ui.TAG_EXPORT_ALL
 
 /**
@@ -51,6 +53,8 @@ internal fun SettingsScreen(
     onBack: () -> Unit,
     onExportAll: () -> Unit,
     onOpenLog: () -> Unit,
+    blockOnFailure: Boolean,
+    onBlockOnFailureChange: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
 
@@ -90,6 +94,21 @@ internal fun SettingsScreen(
                 subtitle = "wstunnel's output and the app's own notes",
                 onClick = onOpenLog,
             )
+            HorizontalDivider()
+            Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp)) {
+                SwitchRow(
+                    title = "Block traffic if the tunnel fails",
+                    subtitle = "If a tunnel fails for good, everything it would have carried is " +
+                        "held back instead of going out unprotected. With a tunnel for all " +
+                        "traffic, the device is offline until you switch the tunnel off. Applies " +
+                        "from the next start. Cannot help if another VPN app takes over or " +
+                        "Android closes this app.",
+                    checked = blockOnFailure,
+                    enabled = true,
+                    onCheckedChange = onBlockOnFailureChange,
+                    tag = TAG_BLOCK_ON_FAILURE,
+                )
+            }
             HorizontalDivider()
             BatteryOptimisationItem(context)
             HorizontalDivider()

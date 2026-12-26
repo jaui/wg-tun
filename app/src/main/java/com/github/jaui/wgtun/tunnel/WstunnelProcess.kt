@@ -2,6 +2,7 @@ package com.github.jaui.wgtun.tunnel
 
 import android.content.Context
 import android.util.Log
+import com.github.jaui.wgtun.data.LogRedactor
 import com.github.jaui.wgtun.data.Profile
 import kotlinx.coroutines.CompletableDeferred
 import java.io.BufferedReader
@@ -18,46 +19,63 @@ import java.util.concurrent.TimeUnit
  */
 class WstunnelProcess(private val context: Context) {
 
-    /** Marker wstunnel prints once the local UDP listener is accepting traffic. */
     private companion object {
         const val TAG = "WstunnelProcess"
-        const val READY_MARKER = "Starting UDP server listening"
         const val GRACEFUL_SHUTDOWN_SECONDS = 3L
 
         /** Argument separator in /proc/<pid>/cmdline. */
         const val NUL = '\u0000'
     }
 
-    private var process: Process? = null
-    private var reader: Thread? = null
+    /**
+     * One started process with everything that is only true of that one.
+     *
+     * The reader thread of a process outlives the process for a moment. While these were fields
+     * of the class, a straggler could fail the `ready` of its successor, or report its own,
+     * requested end as an unexpected one because the successor had reset the flag.
+     */
+    private class Instance(val process: Process, val config: Profile) {
+        val ready = CompletableDeferred<Unit>()
+
+        @Volatile
+        var stopRequested = false
+    }
 
     @Volatile
-    private var stopRequested = false
+    private var current: Instance? = null
 
     /**
-     * Completes once [READY_MARKER] shows up in the output, or completes exceptionally if the
-     * process dies first.
+     * Completes once wstunnel announces its local listener, or completes exceptionally if the
+     * process dies first. Belongs to the process started last.
      *
      * The service waits on this rather than sleeping a guessed interval: bringing WireGuard up
      * before the UDP socket exists means the handshake fires into nothing, and the tunnel then
      * sits there looking connected without ever completing.
+     *
+     * The announcement comes slightly *before* the socket is bound, so it is not proof yet — see
+     * [com.github.jaui.wgtun.service.WstunnelTransport.awaitReady].
      */
-    var ready: CompletableDeferred<Unit> = CompletableDeferred()
-        private set
+    val ready: CompletableDeferred<Unit>
+        get() = current?.ready ?: CompletableDeferred()
 
     val binary: File
         get() = File(context.applicationInfo.nativeLibraryDir, "libwstunnel.so")
 
     val isRunning: Boolean
-        get() = process?.isAlive == true
+        get() = current?.process?.isAlive == true
 
     /**
      * Starts the process. [onExit] fires on the reader thread once the process has terminated,
-     * with the exit code and whether the termination was requested by us.
+     * with the exit code and whether the termination was requested by us. [onProblem] fires there
+     * too, for trouble that does not end the process.
      *
      * @throws IllegalStateException if the binary is missing or not executable
      */
-    fun start(config: Profile, onExit: (exitCode: Int, requested: Boolean) -> Unit) {
+    fun start(
+        config: Profile,
+        onProblem: (message: String) -> Unit = {},
+        onExit: (exitCode: Int, requested: Boolean) -> Unit,
+    ) {
         check(!isRunning) { "wstunnel is already running" }
 
         val binary = binary
@@ -74,41 +92,54 @@ class WstunnelProcess(private val context: Context) {
             )
         }
 
-        stopRequested = false
-        ready = CompletableDeferred()
-
         LogBuffer.appendInternal("exec ${config.toRedactedCommandLine(binary.name)}")
 
         val builder = ProcessBuilder(listOf(binary.absolutePath) + config.toArguments())
             .directory(context.filesDir)
             .redirectErrorStream(true)
-        builder.environment()["RUST_LOG"] = config.rustLog
+        builder.environment()["RUST_LOG"] = WstunnelOutput.logFilter(config.rustLog, config)
+        if (config.tlsVerify) {
+            builder.environment()["SSL_CERT_FILE"] =
+                SystemCertificates.export(context.filesDir).absolutePath
+        }
 
-        val started = builder.start()
-        process = started
+        val started = Instance(builder.start(), config)
+        current = started
 
-        reader = Thread({ pumpOutput(started, onExit) }, "wstunnel-output").apply {
+        Thread({ pumpOutput(started, onProblem, onExit) }, "wstunnel-output").apply {
             isDaemon = true
             start()
         }
     }
 
-    private fun pumpOutput(process: Process, onExit: (Int, Boolean) -> Unit) {
+    private fun pumpOutput(
+        instance: Instance,
+        onProblem: (String) -> Unit,
+        onExit: (Int, Boolean) -> Unit,
+    ) {
+        val process = instance.process
+        val ready = instance.ready
+        val marker = WstunnelOutput.readyMarker(instance.config.proto)
+        val redactor = LogRedactor(instance.config)
+        val tlsLoop = TlsLoopDetector().takeIf { WstunnelOutput.watchesTls(instance.config) }
         try {
             BufferedReader(InputStreamReader(process.inputStream)).use { stream ->
                 while (true) {
                     val line = stream.readLine() ?: break
                     // wstunnel stamps every line with an RFC3339 timestamp that LogBuffer would
                     // only repeat; on a phone that redundancy costs half the visible width.
-                    LogBuffer.append(AnsiCodes.dropLeadingTimestamp(line))
-                    if (!ready.isCompleted && line.contains(READY_MARKER)) {
-                        LogBuffer.appendInternal("local UDP listener is up")
+                    LogBuffer.append(redactor.redact(AnsiCodes.dropLeadingTimestamp(line)))
+                    if (!ready.isCompleted && AnsiCodes.strip(line).contains(marker)) {
+                        LogBuffer.appendInternal(
+                            "local ${instance.config.proto} listener is coming up"
+                        )
                         ready.complete(Unit)
                     }
+                    if (tlsLoop?.isStuck(line) == true) onProblem(TlsLoopDetector.MESSAGE)
                 }
             }
         } catch (e: Exception) {
-            if (!stopRequested) Log.w(TAG, "reading wstunnel output failed", e)
+            if (!instance.stopRequested) Log.w(TAG, "reading wstunnel output failed", e)
         }
 
         val exitCode = runCatching { process.waitFor() }.getOrDefault(-1)
@@ -117,13 +148,14 @@ class WstunnelProcess(private val context: Context) {
                 IllegalStateException("wstunnel exited with code $exitCode before the listener was up")
             )
         }
-        onExit(exitCode, stopRequested)
+        onExit(exitCode, instance.stopRequested)
     }
 
     /** Asks the process to terminate, then insists. */
     fun stop() {
-        stopRequested = true
-        val running = process ?: return
+        val instance = current ?: return
+        instance.stopRequested = true
+        val running = instance.process
 
         running.destroy()
         if (!running.waitFor(GRACEFUL_SHUTDOWN_SECONDS, TimeUnit.SECONDS)) {
@@ -131,8 +163,7 @@ class WstunnelProcess(private val context: Context) {
             running.destroyForcibly()
             runCatching { running.waitFor(GRACEFUL_SHUTDOWN_SECONDS, TimeUnit.SECONDS) }
         }
-        process = null
-        reader = null
+        if (current === instance) current = null
     }
 
     /**

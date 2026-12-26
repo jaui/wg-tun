@@ -28,21 +28,24 @@ internal object TunnelNotification {
      *
      * @param tunnelled whether the running profile goes through wstunnel. A direct profile is a
      *        plain WireGuard connection and must not be described as anything else.
-     * @param lastError the reason for [TunnelState.FAILED], which is the only state whose text is
-     *        not fixed.
+     * @param lastError the reason for [TunnelState.FAILED] and [TunnelState.BLOCKED]. In a state
+     *        that otherwise reads as success it is the reason why nothing gets through anyway,
+     *        and "Connected" would be the wrong thing to say.
      */
     fun statusText(state: TunnelState, tunnelled: Boolean, lastError: String?): String =
         when (state) {
             TunnelState.IDLE -> "Not connected"
             TunnelState.STARTING ->
                 if (tunnelled) "Connecting to the wstunnel server..." else "Connecting..."
-            TunnelState.WS_UP -> "Transport up - waiting for the WireGuard app"
-            TunnelState.WG_UP ->
-                if (tunnelled) "Connected - WireGuard running through wstunnel"
+            TunnelState.WS_UP -> lastError ?: "Transport up - waiting for the WireGuard app"
+            TunnelState.WG_UP -> lastError
+                ?: if (tunnelled) "Connected - WireGuard running through wstunnel"
                 else "Connected - WireGuard direct, wstunnel bypassed"
             // Only reachable with a transport, so no direct-mode variant is needed: a profile
             // that never started wstunnel has none to lose.
             TunnelState.DEGRADED -> "Transport lost, reconnecting..."
+            TunnelState.BLOCKED ->
+                lastError ?: "Tunnel failed - traffic is blocked until you switch it off"
             TunnelState.STOPPING -> "Shutting down..."
             TunnelState.FAILED -> lastError ?: "Failed"
         }

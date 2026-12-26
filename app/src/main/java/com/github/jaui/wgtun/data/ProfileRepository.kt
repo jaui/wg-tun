@@ -47,7 +47,8 @@ class ProfileRepository(
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val activeProfile: Flow<Profile?> = activeProfileId.flatMapLatest { id ->
-        if (id == null) dao.observeAll().map { it.firstOrNull() } else dao.observe(id)
+        // The same fallback as [currentActive], so what is announced is what would be started.
+        dao.observeAll().map { all -> all.firstOrNull { it.id == id } ?: all.firstOrNull() }
     }
 
     /**
@@ -68,17 +69,26 @@ class ProfileRepository(
         store.edit { it[Keys.activeProfileId] = id }
     }
 
-    /** Inserts or updates, returning the profile's id. */
-    suspend fun save(profile: Profile): Long =
-        if (profile.id == 0L) {
-            dao.insert(profile).also { setActive(it) }
-        } else {
+    /**
+     * Inserts or updates, returning the profile's id.
+     *
+     * A new profile only becomes the active one if there is none yet. Adding a profile is not a
+     * decision about which one the tile should start — or, worse, about which one is running.
+     */
+    suspend fun save(profile: Profile): Long {
+        if (profile.id != 0L) {
             dao.update(profile)
-            profile.id
+            return profile.id
         }
+        val id = dao.insert(profile)
+        val active = activeProfileId.first()
+        if (active == null || dao.byId(active) == null) setActive(id)
+        return id
+    }
 
     suspend fun delete(profile: Profile) {
         dao.delete(profile)
+        if (activeProfileId.first() != profile.id) return
         // Fall back to whatever is left, so the app never points at a deleted row.
         val remaining = dao.first()
         store.edit { prefs ->
@@ -93,22 +103,33 @@ class ProfileRepository(
      * Without this, upgrading would silently present an empty app to someone who had a working
      * setup — including a path prefix they may not have written down anywhere else.
      *
+     * The old values are only marked as done, and removed, once the profile is in the table: a
+     * full disk or a killed process then just means trying again on the next start. It used to be
+     * the other way round, which is why installs that are marked as migrated without a profile
+     * ever having been stored get a second chance here.
+     *
+     * Removing them matters in its own right. They include the private key, and would otherwise
+     * outlive the profile when the user deletes it.
+     *
      * @return the migrated profile, or null if there was nothing to migrate
      */
     suspend fun migrateLegacySettingsIfNeeded(): Profile? {
         val prefs = store.data.first()
-        if (prefs[Keys.migrated] == true || dao.count() > 0) {
-            store.edit { it[Keys.migrated] = true }
-            return null
-        }
-
         val legacy = LegacySettings.read(prefs)
-        store.edit { it[Keys.migrated] = true }
-        if (legacy == null) return null
+        // An empty table alone proves nothing: the user may have deleted what was migrated.
+        val alreadyTaken = dao.count() > 0 ||
+            (prefs[Keys.migrated] == true && dao.everInserted() > 0)
 
-        val id = dao.insert(legacy)
-        setActive(id)
-        return legacy.copy(id = id)
+        val migrated = legacy?.takeUnless { alreadyTaken }?.let { it.copy(id = dao.insert(it)) }
+        migrated?.let { setActive(it.id) }
+
+        if (prefs[Keys.migrated] != true || LegacySettings.isPresent(prefs)) {
+            store.edit {
+                it[Keys.migrated] = true
+                LegacySettings.clear(it)
+            }
+        }
+        return migrated
     }
 
     /** Creates a starter profile so the UI always has something to show. */

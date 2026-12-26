@@ -71,6 +71,7 @@ import com.github.jaui.wgtun.ui.TAG_SELECT_ALL
 import com.github.jaui.wgtun.ui.TAG_TUNNEL_LIST
 import com.github.jaui.wgtun.ui.tagTunnelRow
 import com.github.jaui.wgtun.ui.tagTunnelSwitch
+import com.github.jaui.wgtun.ui.tunnelStatus
 
 /**
  * The app's front door: every profile, one per row, with a switch.
@@ -80,7 +81,7 @@ import com.github.jaui.wgtun.ui.tagTunnelSwitch
  * doing: wg-tun has `STARTING`, `WS_UP`, `DEGRADED` and `FAILED` between "off" and "on", and
  * "reconnecting" belongs where the user is looking rather than only in the log.
  *
- * @param activeProfileId which profile the switch applies to. Only one tunnel can run — that is
+ * @param runningProfileId which profile [state] is about. Only one tunnel can run — that is
  *        `GoBackend` tearing down one before starting another, plus Android permitting a single
  *        `VpnService` — so switching one on switches any other off.
  */
@@ -88,7 +89,7 @@ import com.github.jaui.wgtun.ui.tagTunnelSwitch
 @Composable
 internal fun TunnelListScreen(
     profiles: List<Profile>,
-    activeProfileId: Long?,
+    runningProfileId: Long?,
     state: TunnelState,
     lastError: String?,
     selection: Set<Long>,
@@ -149,7 +150,7 @@ internal fun TunnelListScreen(
             contentPadding = PaddingValues(bottom = 88.dp),
         ) {
             items(profiles, key = { it.id }) { profile ->
-                val isActive = profile.id == activeProfileId && state.isActive
+                val isActive = profile.id == runningProfileId && state.isActive
                 TunnelRow(
                     profile = profile,
                     selected = profile.id in selection,
@@ -157,8 +158,8 @@ internal fun TunnelListScreen(
                     // Busy means a start or stop is already in flight; a second toggle would
                     // queue an intent that contradicts it.
                     switchEnabled = !state.isBusy,
-                    statusLine = if (profile.id == activeProfileId) {
-                        statusLine(state, lastError)
+                    statusLine = if (profile.id == runningProfileId) {
+                        tunnelStatus(state, lastError)
                     } else {
                         null
                     },
@@ -187,17 +188,6 @@ internal fun TunnelListScreen(
             },
         )
     }
-}
-
-/** What a running profile is doing, in the words the status card used to use. */
-private fun statusLine(state: TunnelState, lastError: String?): String? = when (state) {
-    TunnelState.IDLE -> null
-    TunnelState.STARTING -> "Connecting…"
-    TunnelState.WS_UP -> "Transport up — waiting for the WireGuard app"
-    TunnelState.WG_UP -> "Connected"
-    TunnelState.DEGRADED -> "Transport lost, reconnecting…"
-    TunnelState.STOPPING -> "Stopping…"
-    TunnelState.FAILED -> lastError ?: "Failed"
 }
 
 @OptIn(ExperimentalFoundationApi::class)

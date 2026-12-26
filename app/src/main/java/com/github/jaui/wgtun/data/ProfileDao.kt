@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.Query
+import androidx.room.SkipQueryVerification
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
@@ -40,6 +41,16 @@ interface ProfileDao {
     /** Used to decide whether a legacy migration still has anything to do. */
     @Query("SELECT COUNT(*) FROM profiles")
     suspend fun count(): Int
+
+    /**
+     * Whether a profile has ever been stored, including ones that are gone again: 0 if not.
+     *
+     * SQLite keeps the highest id of an `AUTOINCREMENT` table in a table of its own, which Room
+     * does not know about and therefore cannot check.
+     */
+    @SkipQueryVerification
+    @Query("SELECT COUNT(*) FROM sqlite_sequence WHERE name = 'profiles' AND seq > 0")
+    suspend fun everInserted(): Int
 
     /** @return the generated row id */
     @Insert

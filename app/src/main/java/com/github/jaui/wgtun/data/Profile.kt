@@ -40,15 +40,17 @@ data class Profile(
     /** 0 disables the UDP session timeout, which WireGuard needs — it has no teardown. */
     val udpTimeoutSec: Int = 0,
     /**
-     * Off by default, matching wstunnel's own default — and verified against a real server:
-     * turning it on made wstunnel loop forever on "Doing TLS handshake", never completing the
-     * upgrade, while the identical run without it connected on the first attempt.
+     * Whether wstunnel checks the server's certificate, against the CAs this device trusts — see
+     * [com.github.jaui.wgtun.tunnel.SystemCertificates].
      *
-     * Defensible here in a way it would not be for an ordinary HTTPS client: WireGuard inside
-     * the tunnel authenticates and encrypts end to end, so the transport's TLS is not the
-     * security boundary. An attacker who intercepts it still cannot read or forge VPN traffic —
-     * but they can confirm and disrupt the tunnel, which is why this is worth switching on for
-     * servers whose certificate actually validates.
+     * The editor switches it on for new profiles. The default *here* stays off, because it is
+     * what a stored or imported profile without the setting was running with, and one of those may
+     * talk to a server with a self-signed certificate.
+     *
+     * Without it, whoever sits between device and server can pose as the server. WireGuard inside
+     * the tunnel authenticates and encrypts end to end, so they can neither read nor forge VPN
+     * traffic. But they are sent the [pathPrefix], the one thing that keeps strangers off the
+     * wstunnel server, and can use the server with it from then on.
      */
     val tlsVerify: Boolean = false,
     val sniOverride: String = "",
@@ -88,10 +90,10 @@ data class Profile(
 
         // Left out entirely when blank: an empty value would be sent as a literal empty prefix
         // and the upgrade rejected.
-        if (pathPrefix.isNotBlank()) {
-            add(PATH_PREFIX_FLAG)
-            add(pathPrefix)
-        }
+        //
+        // One argument, not two: a random prefix may well start with a dash, and on its own
+        // wstunnel would take it for another option and refuse to start.
+        if (pathPrefix.isNotBlank()) add("$PATH_PREFIX_FLAG=$pathPrefix")
         // wstunnel does NOT verify certificates unless asked to, so this flag is the difference
         // between an authenticated and a merely encrypted transport.
         if (tlsVerify) add("--tls-verify-certificate")
@@ -128,14 +130,16 @@ data class Profile(
      */
     fun toRedactedCommandLine(binaryName: String): String {
         val args = toArguments().toMutableList()
-        val flag = args.indexOf(PATH_PREFIX_FLAG)
-        if (flag >= 0 && flag + 1 < args.size) {
-            args[flag + 1] = "<path-prefix:${pathPrefix.length} chars>"
+        val prefix = args.indexOf("$PATH_PREFIX_FLAG=$pathPrefix")
+        if (prefix >= 0) {
+            args[prefix] = "$PATH_PREFIX_FLAG=<path-prefix:${pathPrefix.length} chars>"
         }
         val proxy = args.indexOf("--http-proxy")
         if (proxy >= 0 && proxy + 1 < args.size) {
             args[proxy + 1] = "<http-proxy>"
         }
+        // The URL comes last, and may have a user name and password in it.
+        args[args.lastIndex] = LogRedactor.withoutUserInfo(serverUrl)
         return (listOf(binaryName) + args).joinToString(" ")
     }
 
@@ -153,6 +157,12 @@ data class Profile(
             "Remote host is empty."
         remotePort !in 1..65535 ->
             "Remote port must be between 1 and 65535."
+        needsTransport && managesWireGuard && proto != Proto.UDP ->
+            "WireGuard only speaks UDP. Set the protocol to UDP, or remove the WireGuard config " +
+                "to run as transport only."
+        needsTransport && managesWireGuard && localBind.trim() !in REACHABLE_ON_LOOPBACK ->
+            "WireGuard connects to $LOOPBACK, where nothing listens with this local bind address. " +
+                "Use $LOOPBACK."
         udpTimeoutSec < 0 ->
             "UDP timeout must be 0 or greater."
         mtu !in 576..1500 ->
@@ -169,5 +179,8 @@ data class Profile(
     companion object {
         const val PATH_PREFIX_FLAG = "--http-upgrade-path-prefix"
         const val LOOPBACK = "127.0.0.1"
+
+        /** Bind addresses that accept what is sent to [LOOPBACK]. Blank is wstunnel's default. */
+        private val REACHABLE_ON_LOOPBACK = setOf("", LOOPBACK, "localhost", "0.0.0.0", "[::]", "::")
     }
 }

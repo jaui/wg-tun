@@ -46,7 +46,7 @@ class TunnelListUiTest {
 
     private fun show(
         profiles: List<Profile> = listOf(HOME, WORK),
-        activeProfileId: Long? = null,
+        runningProfileId: Long? = null,
         state: TunnelState = TunnelState.IDLE,
         lastError: String? = null,
     ) {
@@ -57,7 +57,7 @@ class TunnelListUiTest {
 
             TunnelListScreen(
                 profiles = profiles,
-                activeProfileId = activeProfileId,
+                runningProfileId = runningProfileId,
                 state = state,
                 lastError = lastError,
                 selection = selection,
@@ -100,7 +100,7 @@ class TunnelListUiTest {
     @Test
     fun `only the active profile's switch is on`() {
         // One tunnel at a time is not a policy: GoBackend tears one down before starting another.
-        show(activeProfileId = 2, state = TunnelState.WG_UP)
+        show(runningProfileId = 2, state = TunnelState.WG_UP)
 
         compose.onNodeWithTag(tagTunnelSwitch(1)).assertIsOff()
         compose.onNodeWithTag(tagTunnelSwitch(2)).assertIsOn()
@@ -127,7 +127,7 @@ class TunnelListUiTest {
     @Test
     fun `the switch is disabled while a start or stop is in flight`() {
         // A second toggle would queue an intent contradicting the one already running.
-        show(activeProfileId = 1, state = TunnelState.STARTING)
+        show(runningProfileId = 1, state = TunnelState.STARTING)
 
         compose.onNodeWithTag(tagTunnelSwitch(1)).performClick()
 
@@ -138,14 +138,14 @@ class TunnelListUiTest {
     fun `the running profile's row says what it is doing`() {
         // WireGuard's row only knows on and off; wg-tun has states in between that belong where
         // the user is looking rather than only in the log.
-        show(activeProfileId = 1, state = TunnelState.DEGRADED)
+        show(runningProfileId = 1, state = TunnelState.DEGRADED)
 
         compose.onNodeWithText("Transport lost, reconnecting…").assertIsDisplayed()
     }
 
     @Test
     fun `a failure shows its reason on the row`() {
-        show(activeProfileId = 1, state = TunnelState.FAILED, lastError = "no route to host")
+        show(runningProfileId = 1, state = TunnelState.FAILED, lastError = "no route to host")
 
         compose.onNodeWithText("no route to host").assertIsDisplayed()
     }
@@ -219,5 +219,22 @@ class TunnelListUiTest {
         show(profiles = listOf(HOME.copy(tunnelEnabled = false)))
 
         compose.onNodeWithText("Direct — bypasses wstunnel").assertIsDisplayed()
+    }
+
+    @Test
+    fun `a connection that carries nothing does not read as connected`() {
+        show(runningProfileId = 1, state = TunnelState.WG_UP, lastError = "certificate trouble")
+
+        compose.onNodeWithText("certificate trouble").assertIsDisplayed()
+        compose.onNodeWithText("Connected").assertDoesNotExist()
+    }
+
+    @Test
+    fun `a blocked tunnel can be switched off`() {
+        show(runningProfileId = 1, state = TunnelState.BLOCKED)
+
+        compose.onNodeWithTag(tagTunnelSwitch(1)).assertIsOn().performClick()
+
+        assertEquals(HOME to false, toggled)
     }
 }

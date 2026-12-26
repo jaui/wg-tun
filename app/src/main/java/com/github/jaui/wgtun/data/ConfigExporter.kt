@@ -23,6 +23,13 @@ object ConfigExporter {
     const val ZIP_MIME_TYPE = "application/zip"
 
     /**
+     * Says nothing about the content, and that is the point. Android appends the extension that
+     * belongs to the type, so "text/plain" turns `home.conf` into `home.conf.txt`, which the
+     * official app refuses to import.
+     */
+    const val CONF_MIME_TYPE = "application/octet-stream"
+
+    /**
      * The `.conf` text: wstunnel block, blank line, WireGuard config.
      *
      * Any block already sitting in [Profile.wgConfigOriginal] is removed first — otherwise
@@ -38,8 +45,8 @@ object ConfigExporter {
     /**
      * A file name for [profile], with the `.conf` suffix.
      *
-     * Restricted to the characters WireGuard allows in a tunnel name, because on the way back in
-     * the file name *is* the tunnel name when a bare `.conf` is picked. The length cap is looser
+     * Restricted to the characters WireGuard allows in a tunnel name, because the official app
+     * names the tunnel after the file and refuses one with any others. The length cap is looser
      * than [Tunnel.NAME_MAX_LENGTH] though: profile names are free-form and truncating
      * "Zuhause-Glasfaser" to 15 characters in the file listing helps nobody. The real name travels
      * in the block.

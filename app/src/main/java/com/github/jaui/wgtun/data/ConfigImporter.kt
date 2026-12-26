@@ -1,5 +1,6 @@
 package com.github.jaui.wgtun.data
 
+import com.github.jaui.wgtun.tunnel.WgConfigTransformer
 import com.github.jaui.wgtun.tunnel.WgTunnel
 import com.wireguard.android.backend.Tunnel
 import com.wireguard.config.BadConfigException
@@ -12,7 +13,7 @@ import java.util.zip.ZipInputStream
 
 /** One tunnel found in an import, whether or not it turned out to be usable. */
 data class ImportedTunnel(
-    /** Tunnel name, already sanitised to what WireGuard accepts. */
+    /** What the profile will be called: the name in the block if there is one, or the file's. */
     val name: String,
     /** The entry name as it appeared in the archive, for messages the user has to make sense of. */
     val sourceName: String,
@@ -34,7 +35,10 @@ data class ImportedTunnel(
     val tunnellable: Boolean = true,
 ) {
     val isUsable: Boolean get() = problem == null
-    val wasRenamed: Boolean get() = name != sourceName
+
+    /** The name of the network interface, which WireGuard is a lot stricter about. */
+    val tunnelName: String get() = WgTunnel.sanitiseName(name)
+    val wasRenamed: Boolean get() = tunnelName != name
 
     /**
      * Folds this tunnel into a profile.
@@ -62,17 +66,15 @@ data class ImportedTunnel(
             name = profileName,
             // Always derived, never carried: one name in the app.
             tunnelName = WgTunnel.sanitiseName(profileName),
-            // A config wstunnel cannot carry lands as a direct profile. Safe against the block
-            // overriding it back: `TunnelEnabled` is only written out when it is false, so
-            // applyTo below can turn tunnelling off but never on.
-            tunnelEnabled = base.tunnelEnabled && tunnellable,
             serverUrl = when {
                 base.serverUrl.isNotBlank() -> base.serverUrl
                 endpointHost != null -> "wss://$endpointHost:443"
                 else -> base.serverUrl
             },
         )
-        return wstunnel?.applyTo(merged) ?: merged
+        val applied = wstunnel?.applyTo(merged) ?: merged
+        // A config wstunnel cannot carry lands as a direct profile, whatever the block says.
+        return applied.copy(tunnelEnabled = applied.tunnelEnabled && tunnellable)
     }
 }
 
@@ -166,8 +168,12 @@ object ConfigImporter {
     }
 
     private fun readEntry(sourceName: String, text: String): ImportedTunnel {
-        val name = WgTunnel.sanitiseName(sourceName)
+        // The user's own name for it, down to the umlauts. Only without control characters: those
+        // would end the line it is written to in an export.
+        val fileName = sourceName.filterNot { it.isISOControl() }.trim().ifEmpty { "imported" }
         val wstunnel = WsTunnelConf.parse(text)
+        // The block's own `Name` wins over the file name it happened to be saved under.
+        val name = wstunnel?.name ?: fileName
 
         // Stored without the block: `wgConfigOriginal` stays pure WireGuard, and the transport
         // settings live in their own columns. Keeping both would let them drift apart.
@@ -180,8 +186,7 @@ object ConfigImporter {
         // complete, usable profile here even though it is not a WireGuard config at all.
         if (wireGuard.isEmpty() && wstunnel != null) {
             return ImportedTunnel(
-                // The block's own `Name` wins over the file name it happened to be saved under.
-                name = wstunnel.name?.let(WgTunnel::sanitiseName) ?: name,
+                name = name,
                 sourceName = sourceName,
                 originalText = "",
                 endpointHost = null,
@@ -195,7 +200,8 @@ object ConfigImporter {
 
         val problem = when {
             parsed.isFailure -> when (val e = parsed.exceptionOrNull()) {
-                is BadConfigException -> "not a valid WireGuard config (${e.reason})"
+                is BadConfigException ->
+                    "not a valid WireGuard config: ${WgConfigTransformer.describe(e)}"
                 else -> "could not be read (${e?.message ?: "unknown error"})"
             }
             config!!.peers.isEmpty() -> "has no [Peer] section"

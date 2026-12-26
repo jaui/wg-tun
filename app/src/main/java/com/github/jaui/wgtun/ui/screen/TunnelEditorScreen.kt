@@ -49,6 +49,8 @@ internal fun TunnelEditorScreen(
     onChange: (FormState) -> Unit,
     onCancel: () -> Unit,
     onSave: () -> Unit,
+    secretsUnlocked: Boolean,
+    onUnlockSecrets: () -> Unit,
 ) {
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -89,7 +91,12 @@ internal fun TunnelEditorScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            InterfaceEditorCard(form = form, onChange = onChange)
+            InterfaceEditorCard(
+                form = form,
+                onChange = onChange,
+                unlocked = secretsUnlocked,
+                onUnlock = onUnlockSecrets,
+            )
 
             WsTunnelEditorCard(form = form, enabled = true, onChange = onChange)
 
@@ -119,7 +126,7 @@ internal fun TunnelEditorScreen(
                 )
                 // Only worth saying while it is actually a constraint. A direct profile takes as
                 // many peers as WireGuard does, and telling it otherwise would be wrong.
-                if (form.tunnelEnabled) {
+                if (form.isTunnelled) {
                     Text(
                         "Only one peer can be routed through wstunnel — its endpoint is what " +
                             "gets pointed at the local listener. Turn the transport off to use " +
@@ -130,7 +137,12 @@ internal fun TunnelEditorScreen(
                 }
             }
 
-            RawConfigCard(form = form, onChange = onChange)
+            RawConfigCard(
+                form = form,
+                onChange = onChange,
+                unlocked = secretsUnlocked,
+                onUnlock = onUnlockSecrets,
+            )
         }
     }
 }

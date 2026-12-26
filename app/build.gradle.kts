@@ -186,15 +186,22 @@ tasks.matching { it.name == "mergeDebugJniLibFolders" }.configureEach {
  *
  * Refuses to run on a dirty working tree. Building before committing produces a file name that
  * points at a commit which does not contain the build — the failure mode this task exists to make
- * impossible, because it is invisible afterwards.
+ * impossible, because it is invisible afterwards. Files git does not know only count where the
+ * build would pick them up: a forgotten source file does, a Syncthing marker next to it does not.
  */
 val gitShortHash = providers.exec {
     commandLine("git", "rev-parse", "--short", "HEAD")
 }.standardOutput.asText.map { it.trim() }
 
+val gitUntrackedInputs = providers.exec {
+    commandLine("git", "ls-files", "--others", "--exclude-standard", "--", ":/app", ":/gradle")
+}.standardOutput.asText
+
 val gitIsDirty = providers.exec {
-    commandLine("git", "status", "--porcelain")
-}.standardOutput.asText.map { it.isNotBlank() }
+    commandLine("git", "status", "--porcelain", "--untracked-files=no")
+}.standardOutput.asText.zip(gitUntrackedInputs) { changed, untracked ->
+    changed.isNotBlank() || untracked.isNotBlank()
+}
 
 /** The full SHA, for pinning a release to the commit it was built from. */
 val gitHeadSha = providers.exec {
@@ -209,10 +216,29 @@ val gitHeadIsPushed = providers.exec {
     commandLine("git", "branch", "--remotes", "--contains", "HEAD")
 }.standardOutput.asText.map { it.contains("origin/") }
 
+/**
+ * Fails if the release build came out unsigned, which it does without `keystore.properties`.
+ *
+ * A task of its own because `publishRelease` cannot do it: the unsigned APK has another
+ * name, so there would be nothing to copy, and Gradle skips a copy without a source — checks,
+ * messages and all — and calls the build successful.
+ */
+val checkReleaseIsSigned = tasks.register("checkReleaseIsSigned") {
+    description = "Fails if there is no signed release APK."
+    dependsOn("assembleRelease")
+
+    val apk = layout.buildDirectory.file("outputs/apk/release/app-release.apk")
+    doLast {
+        check(apk.get().asFile.exists()) {
+            "There is no signed release APK. Is keystore.properties in place?"
+        }
+    }
+}
+
 tasks.register<Copy>("publishRelease") {
     group = "distribution"
     description = "Copies the signed release APK into dist/, ready for Syncthing."
-    dependsOn("assembleRelease")
+    dependsOn("assembleRelease", checkReleaseIsSigned)
 
     // Locals, not the script-level vals directly: a lambda referencing those captures the whole
     // script object, which the configuration cache cannot serialise.
@@ -269,9 +295,9 @@ val packageReleaseMapping = tasks.register<Zip>("packageReleaseMapping") {
  * maps forward to the build. Obtainium selects the asset by regex, so no second copy under a
  * version-only name is needed — the same reasoning as in [publishRelease].
  *
- * Re-running for a version that already has a release replaces the assets instead of failing:
- * rebuilding the same version is a correction, and a correction should not need a new version
- * number to be publishable.
+ * Re-running for a version that already has a release replaces the assets, but only from the same
+ * commit. From another one it fails: the tag would go on naming the old commit, and since the
+ * asset names carry the hash, the old APK would stay next to the new one for Obtainium to pick.
  *
  * Two assets go out: the APK, and R8's mapping file from [packageReleaseMapping]. Since the
  * release build is minified, a stack trace without that file is unreadable — and it has to be
@@ -306,12 +332,27 @@ tasks.register("releaseToGithub") {
 
         // ProcessBuilder rather than a Gradle exec API: this runs at execution time and stays
         // out of the way of the configuration cache, which the exec APIs do not.
-        fun gh(vararg args: String): Pair<Int, String> {
-            val process = ProcessBuilder(listOf("gh", *args))
+        fun execute(vararg command: String): Pair<Int, String> {
+            val process = ProcessBuilder(*command)
+                .directory(distDir.asFile.parentFile)
                 .redirectErrorStream(true)
                 .start()
             val output = process.inputStream.bufferedReader().use { it.readText() }.trim()
             return process.waitFor() to output
+        }
+        fun gh(vararg args: String) = execute("gh", *args)
+
+        // Asked of the remote, since the tag was made there. An annotated tag has a second line
+        // with the commit it points at, which comes last.
+        val (tagCode, tagLines) =
+            execute("git", "ls-remote", "origin", "refs/tags/$tag", "refs/tags/$tag^{}")
+        check(tagCode == 0) { "Could not look up $tag on the remote: $tagLines" }
+        val taggedCommit = tagLines.lines()
+            .lastOrNull { "refs/tags/" in it }
+            ?.substringBefore('\t')
+        check(taggedCommit == null || taggedCommit == head.get()) {
+            "$tag already names another commit ($taggedCommit). Raise the version to publish " +
+                "this one."
         }
 
         val (exists, _) = gh("release", "view", tag, "--json", "tagName")

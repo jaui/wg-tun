@@ -1,7 +1,10 @@
 package com.github.jaui.wgtun.tunnel
 
+import com.wireguard.config.BadConfigException
+import com.wireguard.config.Config
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -150,5 +153,74 @@ class WgConfigTransformerTest {
 
         assertEquals("example.myfritz.net", host)
         assertEquals(51820, port)
+    }
+
+    // -- holding traffic back ---------------------------------------------------------------
+
+    @Test
+    fun `a block claims the same traffic and has nowhere to send it`() {
+        val blocked = WgConfigTransformer.blocking(EXPORTED, OWN_PACKAGE)
+        val tunnelled = transform()
+
+        assertEquals(tunnelled.`interface`.addresses, blocked.`interface`.addresses)
+        assertEquals(tunnelled.`interface`.dnsServers, blocked.`interface`.dnsServers)
+        assertEquals(
+            tunnelled.peers.map { it.allowedIps },
+            blocked.peers.map { it.allowedIps },
+        )
+        assertTrue(blocked.peers.none { it.endpoint.isPresent })
+        assertTrue(blocked.peers.none { it.persistentKeepalive.isPresent })
+        // Otherwise the app itself could not reach the server any more to try again.
+        assertTrue(OWN_PACKAGE in blocked.`interface`.excludedApplications)
+    }
+
+    @Test
+    fun `a block keeps to the apps the profile is meant for`() {
+        val config = EXPORTED.replace(
+            "Address = 10.44.0.2/32",
+            "Address = 10.44.0.2/32\nIncludedApplications = com.example.one",
+        )
+        assertEquals(
+            setOf("com.example.one"),
+            WgConfigTransformer.blocking(config, OWN_PACKAGE).`interface`.includedApplications,
+        )
+    }
+
+    // -- saying what is wrong ---------------------------------------------------------------
+
+    private fun complaint(config: String): String =
+        WgConfigTransformer.describe(
+            assertThrows(BadConfigException::class.java) {
+                Config.parse(config.byteInputStream())
+            }
+        )
+
+    @Test
+    fun `a broken config is described by its place rather than as null`() {
+        assertEquals(
+            "Peer / AllowedIPs is not a valid value: \"99\".",
+            complaint(EXPORTED.replace("10.44.0.0/24", "10.44.0.0/99")),
+        )
+        assertEquals(
+            "Interface / PrivateKey is not a valid key.",
+            complaint(EXPORTED.replace(PRIVATE_KEY, "tooshort")),
+        )
+        assertEquals(
+            "Peer / PublicKey is missing.",
+            complaint(EXPORTED.replace("PublicKey = $PUBLIC_KEY\n", "")),
+        )
+    }
+
+    @Test
+    fun `no complaint ever quotes a key`() {
+        val broken = listOf(
+            EXPORTED.replace("PrivateKey = ", "PrivateKey "),
+            EXPORTED.replace(PRIVATE_KEY, PRIVATE_KEY.dropLast(3)),
+            EXPORTED.replace(PRESHARED_KEY, PRESHARED_KEY.dropLast(3)),
+        )
+        for (config in broken) {
+            val text = complaint(config)
+            assertFalse(text, PRIVATE_KEY.take(20) in text || PRESHARED_KEY.take(20) in text)
+        }
     }
 }

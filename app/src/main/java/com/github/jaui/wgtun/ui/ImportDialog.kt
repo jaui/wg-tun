@@ -25,7 +25,8 @@ import com.github.jaui.wgtun.data.ImportedTunnel
  * screen, so a ZIP with four tunnels meant choosing one of them; now every usable tunnel simply
  * becomes its own row in the list, and there is nothing left to choose. What remains worth showing
  * is what was *not* taken — an entry that silently fails to appear is a worse experience than one
- * that says why it could not be used.
+ * that says why it could not be used — and what a file from somebody else sets up that is easily
+ * overlooked, see [com.github.jaui.wgtun.data.WsTunnelSettings.remarks].
  *
  * Which is also why this is not raised when everything went in cleanly: there would be nothing on
  * it but an OK button.
@@ -86,7 +87,7 @@ private fun TunnelRow(tunnel: ImportedTunnel) {
                 color = MaterialTheme.colorScheme.error,
             )
             tunnel.wasRenamed -> Text(
-                "renamed from '${tunnel.sourceName}' to fit WireGuard's naming rules",
+                "called '${tunnel.tunnelName}' in Android's VPN settings",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.tertiary,
             )
@@ -95,6 +96,15 @@ private fun TunnelRow(tunnel: ImportedTunnel) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.outline,
             )
+        }
+        if (tunnel.isUsable) {
+            tunnel.wstunnel?.remarks().orEmpty().forEach {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.tertiary,
+                )
+            }
         }
     }
 }

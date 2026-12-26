@@ -1,7 +1,5 @@
 package com.github.jaui.wgtun.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -26,10 +24,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -45,8 +43,6 @@ import com.github.jaui.wgtun.data.Profile
 import com.github.jaui.wgtun.data.WgConfigForm
 import com.github.jaui.wgtun.data.WgPeerForm
 import com.github.jaui.wgtun.tunnel.PeerStatistics
-import com.github.jaui.wgtun.tunnel.WgConfigTransformer
-import com.github.jaui.wgtun.tunnel.WgTunnel
 
 /**
  * The `[Interface]` and `[Peer]` sections, in a read-only and an editable flavour each.
@@ -115,6 +111,9 @@ internal fun InterfaceDetailCard(
         if (form.excludedApplications.isNotBlank()) {
             ReadOnlyField("Excluded applications", form.excludedApplications)
         }
+        if (form.includedApplications.isNotBlank()) {
+            ReadOnlyField("Only for these applications", form.includedApplications)
+        }
     }
 }
 
@@ -181,10 +180,19 @@ internal fun PeerDetailCard(
  *
  * Behind a reveal because it carries the private key, and with the same reasoning as the editor's
  * raw field: hidden until asked for, never in the saved-instance state.
+ *
+ * @param unlocked whether the user has confirmed that the device is theirs. An export asks for
+ *        that, and this is the same file with fewer taps.
  */
 @Composable
-internal fun RawConfigDetailCard(profile: Profile, modifier: Modifier = Modifier) {
-    var revealed by remember { mutableStateOf(false) }
+internal fun RawConfigDetailCard(
+    profile: Profile,
+    unlocked: Boolean,
+    onUnlock: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val reveal = rememberReveal(unlocked, onUnlock)
+    val revealed = reveal.isRevealed
     val context = LocalContext.current
     val text = remember(profile) { ConfigExporter.toConfText(profile) }
 
@@ -193,10 +201,7 @@ internal fun RawConfigDetailCard(profile: Profile, modifier: Modifier = Modifier
         modifier = modifier,
         action = {
             if (revealed) {
-                IconButton(onClick = {
-                    context.getSystemService(ClipboardManager::class.java)
-                        ?.setPrimaryClip(ClipData.newPlainText(profile.name, text))
-                }) { Icon(Icons.Default.ContentCopy, contentDescription = "Copy configuration") }
+                IconButton(onClick = { context.copySecret(profile.name, text) }) { Icon(Icons.Default.ContentCopy, contentDescription = "Copy configuration") }
             }
         },
     ) {
@@ -215,7 +220,7 @@ internal fun RawConfigDetailCard(profile: Profile, modifier: Modifier = Modifier
                 modifier = Modifier.weight(1f),
             )
             TextButton(
-                onClick = { revealed = !revealed },
+                onClick = reveal::toggle,
                 modifier = Modifier.testTag(TAG_DETAIL_CONFIG_REVEAL),
             ) {
                 Icon(
@@ -243,16 +248,46 @@ internal fun RawConfigDetailCard(profile: Profile, modifier: Modifier = Modifier
     }
 }
 
+/** Whether one card shows its secret, on a screen that may still be locked. */
+private class Reveal(
+    private val state: MutableState<Boolean>,
+    private val unlocked: Boolean,
+    private val onUnlock: () -> Unit,
+) {
+
+    val isRevealed: Boolean get() = state.value && unlocked
+
+    /** Asks for the lock to be opened if it has to be; the secret then appears by itself. */
+    fun toggle() {
+        val show = !isRevealed
+        state.value = show
+        if (show && !unlocked) onUnlock()
+    }
+}
+
+/** Also keeps the secret out of screenshots for as long as it is shown. */
+@Composable
+private fun rememberReveal(unlocked: Boolean, onUnlock: () -> Unit): Reveal {
+    // Saved, because unlocking can recreate the activity. It is the wish to see it, no more.
+    val state = rememberSaveable { mutableStateOf(false) }
+    val reveal = Reveal(state, unlocked, onUnlock)
+    if (reveal.isRevealed) SecureWindow()
+    return reveal
+}
+
 // -- editor -----------------------------------------------------------------------------
 
 @Composable
 internal fun InterfaceEditorCard(
     form: FormState,
     onChange: (FormState) -> Unit,
+    unlocked: Boolean,
+    onUnlock: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val wg = form.wgForm
-    var revealKey by remember { mutableStateOf(false) }
+    val reveal = rememberReveal(unlocked, onUnlock)
+    val revealKey = reveal.isRevealed
 
     SectionCard("Interface", modifier) {
         TextField(
@@ -296,7 +331,7 @@ internal fun InterfaceEditorCard(
                     else PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 trailingIcon = {
-                    IconButton(onClick = { revealKey = !revealKey }) {
+                    IconButton(onClick = reveal::toggle) {
                         Icon(
                             if (revealKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
                             contentDescription = if (revealKey) "Hide key" else "Show key",
@@ -331,14 +366,14 @@ internal fun InterfaceEditorCard(
                 // Disabled while routing through wstunnel, because WgConfigTransformer drops
                 // ListenPort outright -- it would fight the local listener for the same port. An
                 // editable field whose value is silently discarded is worse than none.
-                enabled = !form.tunnelEnabled,
+                enabled = !form.isTunnelled,
                 // No placeholder to say "dropped": a placeholder only renders once the label has
                 // floated, which for an empty unfocused field is never — and a disabled field
                 // cannot be focused. The sentence under the row carries it instead.
                 modifier = Modifier.weight(0.3f),
             )
         }
-        if (form.tunnelEnabled) {
+        if (form.isTunnelled) {
             Text(
                 "Listen port and MTU are set by the transport: the port would collide with the " +
                     "local wstunnel listener, and the MTU has to match what fits through the " +
@@ -360,7 +395,7 @@ internal fun InterfaceEditorCard(
                 label = "MTU",
                 // Same reason: rewriteInterface calls setMtu(profile.mtu), so whatever stands
                 // here is overwritten on every start.
-                enabled = !form.tunnelEnabled,
+                enabled = !form.isTunnelled,
                 modifier = Modifier.weight(0.3f),
             )
         }
@@ -404,7 +439,9 @@ internal fun PeerEditorCard(
             value = peer.allowedIps,
             onValueChange = { onChange(peer.copy(allowedIps = it)) },
             label = "Allowed IPs",
-            placeholder = "0.0.0.0/0, ::/0",
+            // Not just the value: greyed out, that read as a default which applies by itself.
+            placeholder = "e.g. 0.0.0.0/0, ::/0",
+            supportingText = "Which traffic goes to this peer. 0.0.0.0/0, ::/0 is all of it.",
             modifier = Modifier.testTag(TAG_PEER_ALLOWED_IPS),
         )
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -437,21 +474,16 @@ internal fun PeerEditorCard(
 internal fun RawConfigCard(
     form: FormState,
     onChange: (FormState) -> Unit,
+    unlocked: Boolean,
+    onUnlock: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var revealed by remember { mutableStateOf(false) }
+    val reveal = rememberReveal(unlocked, onUnlock)
+    val revealed = reveal.isRevealed
     val text = form.effectiveWgConfig
 
-    val problem = remember(text, form.mtu, form.localPort) {
-        if (text.isBlank()) null
-        else runCatching {
-            WgConfigTransformer.tunnelled(
-                text,
-                form.localPort.toIntOrNull() ?: 51820,
-                "x.y.z",
-                form.mtu.toIntOrNull() ?: WgConfigTransformer.TUNNELLED_MTU,
-            )
-        }.exceptionOrNull()?.message
+    val problem = remember(text, form.mtu, form.localPort, form.isTunnelled) {
+        form.wgConfigProblem()
     }
 
     SectionCard("Raw configuration", modifier) {
@@ -472,7 +504,7 @@ internal fun RawConfigCard(
                 modifier = Modifier.weight(1f),
             )
             TextButton(
-                onClick = { revealed = !revealed },
+                onClick = reveal::toggle,
                 modifier = Modifier.testTag(TAG_RAW_CONFIG_REVEAL),
             ) {
                 Icon(

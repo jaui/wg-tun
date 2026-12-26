@@ -146,8 +146,8 @@ private const val DISABLED_ALPHA = 0.38f
  * it would be tidier and was wrong: a server URL and a path prefix that vanish look deleted, and
  * the only way to check they survived would be to switch the transport back on.
  *
- * @param enabled false while the tunnel is up — changing the transport under a running
- *        connection would be applied only on the next start, which is worse than not offering it
+ * @param enabled false locks every field. The editor keeps them open even while the tunnel is up,
+ *        and offers to restart it after saving instead.
  */
 @Composable
 internal fun WsTunnelEditorCard(
@@ -157,7 +157,7 @@ internal fun WsTunnelEditorCard(
     modifier: Modifier = Modifier,
 ) {
     // The switch itself stays live even when the fields under it do not -- it is the way back.
-    val fieldsEnabled = enabled && form.tunnelEnabled && form.canTunnel
+    val fieldsEnabled = enabled && form.isTunnelled
 
     SectionCard("wstunnel", modifier) {
         SwitchRow(
@@ -172,7 +172,7 @@ internal fun WsTunnelEditorCard(
                     "Direct: WireGuard connects to its own endpoint and wstunnel is not started. " +
                         "The config is used exactly as written."
             },
-            checked = form.tunnelEnabled && form.canTunnel,
+            checked = form.isTunnelled,
             // Locked off rather than silently failing at start time, which is where
             // WgConfigTransformer's own guard would otherwise catch it.
             enabled = enabled && form.canTunnel,
@@ -200,7 +200,10 @@ internal fun WsTunnelEditorCard(
             onValueChange = { onChange(form.copy(pathPrefix = it.trim())) },
             label = { Text("HTTP upgrade path prefix (optional)") },
             supportingText = {
-                Text("Only needed if the server was started with one. Stays on this device.")
+                Text(
+                    "Only needed if the server was started with one. A secret: it is part of " +
+                        "every export and QR code."
+                )
             },
             singleLine = true,
             enabled = fieldsEnabled,
@@ -215,9 +218,10 @@ internal fun WsTunnelEditorCard(
             title = "Verify TLS certificate",
             // "wss://" reads as secure but only means encrypted here, so say what is and is not
             // protected rather than leaving the user to assume.
-            subtitle = "Off by default, like wstunnel itself. WireGuard inside the tunnel still " +
-                "authenticates end to end. Turn this on only if the server's certificate " +
-                "validates — otherwise the connection never completes.",
+            subtitle = "Makes sure this is your server before the path prefix is sent to it. " +
+                "Turn it off only for a server with a self-signed certificate: the tunnel " +
+                "contents stay protected by WireGuard, but anyone in between can then read the " +
+                "path prefix and use your server with it.",
             checked = form.tlsVerify,
             enabled = fieldsEnabled,
             onCheckedChange = { onChange(form.copy(tlsVerify = it)) },

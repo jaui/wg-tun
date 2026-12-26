@@ -65,14 +65,13 @@ class ProfileTest {
         // An empty value would be sent as a literal empty prefix and the upgrade rejected.
         val args = valid.copy(pathPrefix = "").toArguments()
 
-        assertFalse(args.contains(Profile.PATH_PREFIX_FLAG))
+        assertTrue(args.none { it.startsWith(Profile.PATH_PREFIX_FLAG) })
     }
 
     @Test
     fun `certificate verification is opt-in and off unless asked for`() {
-        // Verified against a real server: with the flag wstunnel loops forever on the TLS
-        // handshake; without it the same run connects immediately. Defaulting it on would have
-        // broken every existing setup.
+        // The editor asks for it in new profiles. Everything stored or imported without the
+        // setting was running without the check, and may depend on that.
         assertFalse(Profile().toArguments().contains("--tls-verify-certificate"))
         assertTrue(valid.copy(tlsVerify = true).toArguments().contains("--tls-verify-certificate"))
     }
@@ -175,5 +174,53 @@ class ProfileTest {
         // WireGuard has no connection teardown, so the UDP session must not time out.
         assertEquals(0, defaults.udpTimeoutSec)
         assertFalse("matches wstunnel's own default and what actually connects", defaults.tlsVerify)
+    }
+
+    // -- settings WireGuard cannot work with ------------------------------------------------------
+
+    private val managed = Profile(
+        name = "home",
+        serverUrl = "wss://example.test",
+        wgConfigOriginal = "[Interface]\n[Peer]\n",
+    )
+
+    @Test
+    fun `WireGuard over a TCP forward is refused, a TCP forward on its own is not`() {
+        val tcp = managed.copy(proto = Profile.Proto.TCP)
+
+        assertTrue(tcp.validationError()!!.contains("only speaks UDP"))
+        assertNull(tcp.copy(wgConfigOriginal = "").validationError())
+        // Not in play without the transport.
+        assertNull(tcp.copy(tunnelEnabled = false).validationError())
+    }
+
+    @Test
+    fun `a bind address WireGuard cannot reach is refused`() {
+        listOf("192.168.1.5", "::1", "127.0.0.2").forEach {
+            assertTrue(it, managed.copy(localBind = it).validationError()!!.contains("local bind"))
+            assertNull(it, managed.copy(localBind = it, wgConfigOriginal = "").validationError())
+        }
+        listOf("", "127.0.0.1", "localhost", "0.0.0.0", "[::]").forEach {
+            assertNull(it, managed.copy(localBind = it).validationError())
+        }
+    }
+
+    @Test
+    fun `a path prefix may start with a dash`() {
+        // As two arguments, wstunnel takes the value for another option and refuses to start.
+        val dashed = valid.copy(pathPrefix = "-x7Kq")
+
+        assertTrue("--http-upgrade-path-prefix=-x7Kq" in dashed.toArguments())
+        assertFalse(dashed.toArguments().contains("-x7Kq"))
+        assertFalse(dashed.toRedactedCommandLine("libwstunnel.so").contains("x7Kq"))
+    }
+
+    @Test
+    fun `credentials in the server URL do not reach the log`() {
+        val line = valid.copy(serverUrl = "wss://me:pw@example.org:443")
+            .toRedactedCommandLine("libwstunnel.so")
+
+        assertFalse(line, line.contains("me:pw"))
+        assertTrue(line, line.endsWith("@example.org:443"))
     }
 }

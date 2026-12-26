@@ -109,4 +109,12 @@ class QrCodeTest {
             return out
         }
     }
+
+    @Test
+    fun `a large photo is shrunk, a screenshot is not`() {
+        assertEquals(1, QrCode.sampleSize(1080, 2400))
+        assertEquals(4, QrCode.sampleSize(12000, 9000))
+        // Unreadable images report -1.
+        assertEquals(1, QrCode.sampleSize(-1, -1))
+    }
 }

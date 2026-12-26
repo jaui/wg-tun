@@ -1,6 +1,7 @@
 package com.github.jaui.wgtun.data
 
 import android.content.Context
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -26,6 +27,15 @@ internal object LegacySettings {
     private val wgConfig = stringPreferencesKey("wg_config")
     private val mtu = intPreferencesKey("mtu")
     private val tunnelName = stringPreferencesKey("tunnel_name")
+
+    private val all = listOf(
+        serverUrl, pathPrefix, localPort, remoteHost, remotePort, udpTimeoutSec, rustLog, wgConfig,
+        mtu, tunnelName,
+    )
+
+    fun isPresent(prefs: Preferences): Boolean = all.any { it in prefs }
+
+    fun clear(prefs: MutablePreferences) = all.forEach { prefs -= it }
 
     /**
      * @return a profile built from the old keys, or null if nothing worth keeping was stored —

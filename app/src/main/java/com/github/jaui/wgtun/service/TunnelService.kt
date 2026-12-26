@@ -7,8 +7,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
+import com.github.jaui.wgtun.data.AppSettings
 import com.github.jaui.wgtun.data.ProfileRepository
 import com.github.jaui.wgtun.tunnel.PeerStatistics
 import com.github.jaui.wgtun.tunnel.TunnelOrchestrator
@@ -23,8 +26,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Brings up the active profile: the wstunnel transport first, then WireGuard on top of it.
@@ -40,7 +46,12 @@ class TunnelService : Service() {
 
         const val ACTION_START = "com.github.jaui.wgtun.action.START"
         const val ACTION_STOP = "com.github.jaui.wgtun.action.STOP"
-        const val ACTION_TOGGLE = "com.github.jaui.wgtun.action.TOGGLE"
+
+        /** Which profile to start. Without it, the one marked active is used. */
+        private const val EXTRA_PROFILE_ID = "com.github.jaui.wgtun.extra.PROFILE_ID"
+
+        /** Start over even if that profile is already running, to pick up an edit. */
+        private const val EXTRA_RESTART = "com.github.jaui.wgtun.extra.RESTART"
 
         private const val NOTIFICATION_ID = TunnelNotification.NOTIFICATION_ID
 
@@ -62,6 +73,16 @@ class TunnelService : Service() {
         private val _activeProfileName = MutableStateFlow<String?>(null)
         val activeProfileName: StateFlow<String?> = _activeProfileName.asStateFlow()
 
+        private val _runningProfileId = MutableStateFlow<Long?>(null)
+
+        /**
+         * The profile [state] and [lastError] are about, or null when nothing was started.
+         *
+         * Which one is running is not the same question as which one is marked active: the mark
+         * can move while a tunnel is up, and used to take the "connected" switch with it.
+         */
+        val runningProfileId: StateFlow<Long?> = _runningProfileId.asStateFlow()
+
         private val _statistics = MutableStateFlow<List<PeerStatistics>>(emptyList())
 
         /**
@@ -72,16 +93,32 @@ class TunnelService : Service() {
          */
         val statistics: StateFlow<List<PeerStatistics>> = _statistics.asStateFlow()
 
-        fun start(context: Context) = send(context, ACTION_START, foreground = true)
-        fun stop(context: Context) = send(context, ACTION_STOP, foreground = false)
-
-        /** Used by the quick-settings tile, which only knows "the other way round". */
-        fun toggle(context: Context) = send(context, ACTION_TOGGLE, foreground = true)
-
-        private fun send(context: Context, action: String, foreground: Boolean) {
-            val intent = Intent(context, TunnelService::class.java).setAction(action)
-            if (foreground) context.startForegroundService(intent) else context.startService(intent)
+        /**
+         * @param profileId the profile to start; if another one is running it is stopped first.
+         *        Null for the active one.
+         * @param restart also restart that profile if it is the one already running
+         */
+        fun start(context: Context, profileId: Long? = null, restart: Boolean = false) {
+            val intent = Intent(context, TunnelService::class.java)
+                .setAction(ACTION_START)
+                .putExtra(EXTRA_RESTART, restart)
+            profileId?.let { intent.putExtra(EXTRA_PROFILE_ID, it) }
+            context.startForegroundService(intent)
         }
+
+        fun stop(context: Context) {
+            context.startService(Intent(context, TunnelService::class.java).setAction(ACTION_STOP))
+        }
+
+        /** @return false if the tunnel is still not down after [STOP_TIMEOUT_MS] */
+        suspend fun stopAndAwait(context: Context): Boolean {
+            stop(context)
+            return withTimeoutOrNull(STOP_TIMEOUT_MS) {
+                state.first { !it.isActive && it != TunnelState.STOPPING }
+            } != null
+        }
+
+        private const val STOP_TIMEOUT_MS = 10_000L
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -92,17 +129,34 @@ class TunnelService : Service() {
     private val backend: GoBackend by lazy { GoBackend(this) }
 
     /** Guards against posting a notification before the service is allowed to be foreground. */
+    @Volatile
     private var foregrounded = false
+
+    private val mainThread by lazy { Handler(Looper.getMainLooper()) }
+
+    /** Stopping by this id leaves the service alone if another start is already on its way. */
+    private var lastStartId = 0
 
     override fun onCreate() {
         super.onCreate()
         profiles = ProfileRepository(this)
+        val settings = AppSettings(this)
         orchestrator = TunnelOrchestrator(
             transport = WstunnelTransport(WstunnelProcess(this)),
             wireGuard = GoBackendWireGuard(packageName) { backend },
             scope = scope,
+            blockOnFailure = { settings.blockOnFailure.first() },
         ).apply {
-            onFinished = { failed -> stopForegroundAndSelf(keepNotification = failed) }
+            // On the main thread, where starts arrive too: a tunnel that is started while the
+            // previous one is still reporting its end must not lose its service to that.
+            onFinished = { failed ->
+                mainThread.post {
+                    val state = orchestrator.state.value
+                    if (!state.isActive && state != TunnelState.STOPPING) {
+                        stopForegroundAndSelf(keepNotification = failed)
+                    }
+                }
+            }
         }
         TunnelNotification.createChannel(this)
         mirrorOrchestratorState()
@@ -111,21 +165,26 @@ class TunnelService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
         when (intent?.action) {
-            ACTION_START -> handleStart()
+            ACTION_START -> handleStart(
+                profileId = intent.getLongExtra(EXTRA_PROFILE_ID, 0L).takeIf { it != 0L },
+                restart = intent.getBooleanExtra(EXTRA_RESTART, false),
+            )
             ACTION_STOP -> orchestrator.stop()
-            ACTION_TOGGLE -> if (orchestrator.state.value.isActive) orchestrator.stop() else handleStart()
             else -> Log.w(TAG, "ignoring intent with action ${intent?.action}")
         }
         return START_NOT_STICKY
     }
 
-    private fun handleStart() {
+    private fun handleStart(profileId: Long?, restart: Boolean) {
         // Both must happen synchronously in onStartCommand, or Android kills us for not going
         // foreground in time. The orchestrator moves to STARTING before start() returns, which
         // is what the notification below is built from.
         foregrounded = true
-        orchestrator.start { profiles.currentActive() }
+        orchestrator.start(profileId, replace = restart) {
+            if (profileId == null) profiles.currentActive() else profiles.byId(profileId)
+        }
         startForegroundCompat(buildNotification(orchestrator.state.value))
     }
 
@@ -137,14 +196,18 @@ class TunnelService : Service() {
      */
     private fun mirrorOrchestratorState() {
         scope.launch {
-            orchestrator.state.collect { next ->
-                _state.value = next
-                if (foregrounded && next != TunnelState.IDLE) {
-                    getSystemService(NotificationManager::class.java)
-                        .notify(NOTIFICATION_ID, buildNotification(next))
+            // The error as well as the state: a transport that is up but cannot get through
+            // changes the former without the latter.
+            combine(orchestrator.state, orchestrator.lastError) { state, _ -> state }
+                .collect { next ->
+                    _state.value = next
+                    if (foregrounded && next != TunnelState.IDLE) {
+                        getSystemService(NotificationManager::class.java)
+                            .notify(NOTIFICATION_ID, buildNotification(next))
+                    }
                 }
-            }
         }
+        scope.launch { orchestrator.runningProfileId.collect { _runningProfileId.value = it } }
         scope.launch { orchestrator.lastError.collect { _lastError.value = it } }
         scope.launch { orchestrator.activeProfileName.collect { _activeProfileName.value = it } }
         pollStatistics()
@@ -182,7 +245,7 @@ class TunnelService : Service() {
         // it down with the service would leave a tunnel that silently never came up.
         stopForeground(if (keepNotification) STOP_FOREGROUND_DETACH else STOP_FOREGROUND_REMOVE)
         foregrounded = false
-        stopSelf()
+        stopSelf(lastStartId)
     }
 
     override fun onDestroy() {
@@ -190,6 +253,8 @@ class TunnelService : Service() {
         // reap it, and cancelling the scope below would abandon a suspended teardown.
         runBlocking { orchestrator.shutdown() }
         _state.value = orchestrator.state.value
+        _runningProfileId.value = orchestrator.runningProfileId.value
+        _lastError.value = orchestrator.lastError.value
         // Explicitly, not via the mirror: cancelling the scope below can outrun the collector,
         // and stale counters for a tunnel that is gone read as a running one.
         _statistics.value = emptyList()
@@ -201,6 +266,7 @@ class TunnelService : Service() {
         // Swiping the app away must not leave the tunnel running invisibly.
         runBlocking { orchestrator.shutdown() }
         _state.value = TunnelState.IDLE
+        _runningProfileId.value = null
         _statistics.value = emptyList()
         stopSelf()
         super.onTaskRemoved(rootIntent)

@@ -1,5 +1,9 @@
 package com.github.jaui.wgtun.ui
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -67,17 +71,23 @@ class TunnelDetailUiTest {
     private var edited = false
     private var qrRequested = false
     private var deleted = false
+    private var unlockRequests = 0
 
     private fun show(
         profile: Profile = PROFILE,
         state: TunnelState = TunnelState.IDLE,
         statistics: List<PeerStatistics> = emptyList(),
+        confirms: Boolean = true,
+        lastError: String? = null,
     ) {
         compose.setContent {
+            var unlocked by remember { mutableStateOf(false) }
             TunnelDetailScreen(
                 profile = profile,
                 isActive = state.isActive,
+                isBusy = state.isBusy,
                 state = state,
+                lastError = lastError,
                 statistics = statistics,
                 onBack = {},
                 onEdit = { edited = true },
@@ -85,6 +95,11 @@ class TunnelDetailUiTest {
                 onShowQrCode = { qrRequested = true },
                 onExport = {},
                 onDelete = { deleted = true },
+                secretsUnlocked = unlocked,
+                onUnlockSecrets = {
+                    unlockRequests++
+                    unlocked = confirms
+                },
             )
         }
     }
@@ -215,6 +230,31 @@ class TunnelDetailUiTest {
     }
 
     @Test
+    fun `showing it takes the owner, once per visit`() {
+        show()
+        val reveal = compose.onNodeWithTag(TAG_DETAIL_CONFIG_REVEAL)
+
+        reveal.performScrollTo().performClick()
+        reveal.performScrollTo().performClick()
+        compose.onNodeWithTag(TAG_DETAIL_CONFIG).assertDoesNotExist()
+        reveal.performScrollTo().performClick()
+
+        compose.onNodeWithTag(TAG_DETAIL_CONFIG).assertExists()
+        assertEquals(1, unlockRequests)
+    }
+
+    @Test
+    fun `without the owner's confirmation it stays hidden`() {
+        show(confirms = false)
+
+        compose.onNodeWithTag(TAG_DETAIL_CONFIG_REVEAL).performScrollTo().performClick()
+
+        assertEquals(1, unlockRequests)
+        compose.onNodeWithTag(TAG_DETAIL_CONFIG).assertDoesNotExist()
+        compose.onNodeWithContentDescription("Copy configuration").assertDoesNotExist()
+    }
+
+    @Test
     fun `the revealed text is what an export would contain`() {
         // The export text, not the stored .conf: it is what a QR code or a shared file holds,
         // wstunnel comment block and all, which makes the format checkable rather than trusted.
@@ -324,5 +364,19 @@ class TunnelDetailUiTest {
         compose.onNodeWithText("Cancel").assertIsDisplayed()
         compose.onNodeWithText("Delete").performClick()
         assertEquals(true, deleted)
+    }
+
+    @Test
+    fun `a failed start says why, right where it was attempted`() {
+        // After an import this is the screen the user is on, and the switch just jumped back.
+        show(state = TunnelState.FAILED, lastError = "Local port 51820 is already in use")
+
+        compose.onNodeWithText("Local port 51820 is already in use").assertIsDisplayed()
+    }
+
+    @Test
+    fun `a profile that is not running has no status line`() {
+        show()
+        compose.onNodeWithTag(TAG_DETAIL_STATUS).assertDoesNotExist()
     }
 }
