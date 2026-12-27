@@ -6,6 +6,7 @@ import com.github.jaui.wgtun.tunnel.LogBuffer
 import com.github.jaui.wgtun.tunnel.PeerStatistics
 import com.github.jaui.wgtun.tunnel.TunnelException
 import com.github.jaui.wgtun.tunnel.UnusableConfigException
+import com.github.jaui.wgtun.tunnel.VpnLostException
 import com.github.jaui.wgtun.tunnel.WgConfigTransformer
 import com.github.jaui.wgtun.tunnel.WgTunnel
 import com.github.jaui.wgtun.tunnel.WireGuard
@@ -44,6 +45,8 @@ internal class GoBackendWireGuard(
 
         const val LOST_WHILE_STARTING = "Android ended the VPN connection while it was being set " +
             "up - another VPN app may have taken over."
+        const val LOST_WITH_OLD_SERVICE = "The VPN ended together with the previous one, which " +
+            "takes too long to go away. Try again."
     }
 
     /** Recreated per start, so each profile keeps its own interface name. */
@@ -118,15 +121,19 @@ internal class GoBackendWireGuard(
      * then nobody ever hears that there is no VPN. If the service of an earlier tunnel was still
      * around, that one is to blame and a second attempt is fine. Otherwise somebody took the VPN
      * away on purpose, and it is not ours to take back.
+     *
+     * @throws VpnLostException in that second case
      */
     private suspend fun establish(profile: Profile, config: Config, onDown: () -> Unit) {
-        val mayRetry = backend.isServiceRunning()
-        if (tryEstablish(profile, config, onDown)) return
-        if (mayRetry) {
-            LogBuffer.appendInternal("the VPN ended together with the previous one, trying again")
+        repeat(2) { attempt ->
+            val oldServiceRunning = backend.isServiceRunning()
             if (tryEstablish(profile, config, onDown)) return
+            if (!oldServiceRunning) throw VpnLostException(LOST_WHILE_STARTING)
+            if (attempt == 0) {
+                LogBuffer.appendInternal("the VPN ended together with the previous one, trying again")
+            }
         }
-        throw TunnelException(LOST_WHILE_STARTING)
+        throw TunnelException(LOST_WITH_OLD_SERVICE)
     }
 
     private enum class Phase { STARTING, UP, LOST }
@@ -141,6 +148,11 @@ internal class GoBackendWireGuard(
         try {
             backend.setState(started, Tunnel.State.UP, config)
         } catch (e: BackendException) {
+            // Android's builder refuses with an exception of its own. It returns nothing, which is
+            // what this reason stands for, only to an app that does not have the VPN any more.
+            if (e.reason == BackendException.Reason.TUN_CREATION_ERROR) {
+                throw VpnLostException(LOST_WHILE_STARTING)
+            }
             throw TunnelException(describe(e))
         } catch (e: CancellationException) {
             throw e
@@ -185,8 +197,6 @@ internal class GoBackendWireGuard(
             "VPN permission was not granted. Open the app and confirm the system dialog."
         BackendException.Reason.UNABLE_TO_START_VPN ->
             "Android did not start the VPN service in time."
-        BackendException.Reason.TUN_CREATION_ERROR ->
-            "The TUN interface could not be created. Another VPN may be active."
         else -> "WireGuard failed to start (${e.reason})."
     }
 }

@@ -26,7 +26,7 @@ import com.github.jaui.wgtun.data.ImportedTunnel
  * becomes its own row in the list, and there is nothing left to choose. What remains worth showing
  * is what was *not* taken — an entry that silently fails to appear is a worse experience than one
  * that says why it could not be used — and what a file from somebody else sets up that is easily
- * overlooked, see [com.github.jaui.wgtun.data.WsTunnelSettings.remarks].
+ * overlooked, see [ImportedTunnel.remarks].
  *
  * Which is also why this is not raised when everything went in cleanly: there would be nothing on
  * it but an OK button.
@@ -98,7 +98,7 @@ private fun TunnelRow(tunnel: ImportedTunnel) {
             )
         }
         if (tunnel.isUsable) {
-            tunnel.wstunnel?.remarks().orEmpty().forEach {
+            tunnel.remarks().forEach {
                 Text(
                     it,
                     style = MaterialTheme.typography.bodySmall,

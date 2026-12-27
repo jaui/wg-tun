@@ -103,6 +103,19 @@ class LogRedactor(profile: Profile) {
         }
 
         /**
+         * Whether [address] has credentials in it, or is on the way to: until the `@` is typed,
+         * `wss://user:password` looks like a host with a port. A real port is a number, though.
+         */
+        fun mayHaveUserInfo(address: String): Boolean {
+            if (userInfoOf(address) != null) return true
+            val host = address.substringAfter("://").takeWhile { it !in "/?#" }
+            // The colons of an IPv6 address are not followed by a port.
+            val name = if (host.startsWith("[")) host.substringAfter(']') else host
+            val port = name.substringAfter(':', "")
+            return port.isNotEmpty() && !(port.all { it in '0'..'9' } && port.length <= 5)
+        }
+
+        /**
          * Whether the credentials in [address] contain a character that ends the host part.
          *
          * Only where that is certain. `host:443/a@b` is a legitimate address.

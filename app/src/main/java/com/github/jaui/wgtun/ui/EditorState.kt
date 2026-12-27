@@ -110,7 +110,7 @@ internal object EditorState {
         peers.firstOrNull { it.publicKey == publicKey }?.preSharedKey.orEmpty()
 
     /** `wss://user:password@host` — everything else in the URL is an address, not a secret. */
-    private fun hasCredentials(url: String): Boolean = LogRedactor.userInfoOf(url) != null
+    private fun hasCredentials(url: String): Boolean = LogRedactor.mayHaveUserInfo(url)
 
     private const val SERVER_URL = "serverUrl"
     private const val PROTO = "proto"

@@ -46,6 +46,9 @@ class TunnelOrchestratorTest {
 
         /** Direct: WireGuard straight at its original endpoint, wstunnel never starts. */
         val DIRECT = TUNNELLED.copy(name = "Direct", tunnelEnabled = false)
+
+        /** When the only handshake of a [connected] tunnel took place. */
+        const val HANDSHAKE = 1_000L
     }
 
     /**
@@ -662,6 +665,21 @@ class TunnelOrchestratorTest {
     // -- losing the interface ----------------------------------------------------------------
 
     @Test
+    fun `losing the VPN before it is up is not answered with a block either`() = runTest {
+        val f = Fixture(this)
+        f.blockOnFailure = true
+        f.wireGuard.upThrows = VpnLostException("another VPN app took over.")
+
+        f.orchestrator.start { TUNNELLED }
+        advanceUntilIdle()
+
+        assertTrue("${f.calls}", "wireGuard.block" !in f.calls)
+        assertEquals(TunnelState.FAILED, f.orchestrator.state.value)
+        assertTrue(f.orchestrator.lastError.value!!.contains("NOT blocked"))
+        assertEquals(true, f.finished)
+    }
+
+    @Test
     fun `losing the VPN to another app is a failure and takes the transport down`() = runTest {
         val f = Fixture(this)
         f.orchestrator.start { TUNNELLED }
@@ -813,8 +831,8 @@ class TunnelOrchestratorTest {
         assertTrue("blocked" !in f.orchestrator.lastError.value!!)
     }
 
-    private fun peer(handshakeAt: Long, rx: Long = 0, tx: Long = 0) = PeerStatistics(
-        publicKey = "y",
+    private fun peer(handshakeAt: Long, rx: Long = 0, tx: Long = 0, key: String = "y") = PeerStatistics(
+        publicKey = key,
         rxBytes = rx,
         txBytes = tx,
         latestHandshakeEpochMillis = handshakeAt,
@@ -922,14 +940,188 @@ class TunnelOrchestratorTest {
         f.poll(peer(handshakeAt = last, rx = 92, tx = 148))
         assertEquals(TunnelState.CONNECTED, f.orchestrator.state.value)
 
-        // The session is good for three minutes, and half a minute of calling comes on top.
+        // Not only once the session has run out after three minutes, as it used to be: within ten
+        // seconds of receiving data a peer sends at least an empty packet back. Half a minute
+        // leaves room for that one to get lost, and for the handshakes WireGuard then asks for.
         var tx = 148L
-        repeat(80) { f.poll(peer(handshakeAt = last, rx = 92, tx = ++tx)) }
+        repeat(14) {
+            tx += 1_452
+            f.poll(peer(handshakeAt = last, rx = 92, tx = tx))
+        }
         assertEquals(TunnelState.CONNECTED, f.orchestrator.state.value)
-        repeat(40) { f.poll(peer(handshakeAt = last, rx = 92, tx = ++tx)) }
+        f.poll(peer(handshakeAt = last, rx = 92, tx = tx + 1_452))
 
         assertEquals(TunnelState.WG_UP, f.orchestrator.state.value)
         assertEquals(TunnelOrchestrator.NO_ANSWER, f.orchestrator.lastError.value)
+        assertTrue("the traffic would leave the tunnel", "wireGuard.down" !in f.calls)
+    }
+
+    /** Polls for [seconds] and returns every state that was seen, without repetitions. */
+    private suspend fun Fixture.statesDuring(
+        seconds: Int,
+        peers: (second: Int) -> List<PeerStatistics>,
+    ): List<TunnelState> {
+        val seen = mutableListOf(orchestrator.state.value)
+        for (second in 2..seconds step 2) {
+            poll(*peers(second).toTypedArray())
+            if (seen.last() != orchestrator.state.value) seen += orchestrator.state.value
+        }
+        return seen
+    }
+
+    private suspend fun TestScope.connected(profile: Profile = TUNNELLED): Fixture {
+        val f = Fixture(this)
+        f.orchestrator.start { profile }
+        advanceUntilIdle()
+        f.poll(peer(handshakeAt = 0))
+        f.poll(peer(HANDSHAKE, rx = 92, tx = 148))
+        assertEquals(TunnelState.CONNECTED, f.orchestrator.state.value)
+        return f
+    }
+
+    @Test
+    fun `keepalives that need no answer are no reason for doubt`() = runTest {
+        // An idle connection: 32 bytes every so often, and for two minutes nothing comes back.
+        for (interval in listOf(1, 5, 25)) {
+            val f = connected()
+            val states = f.statesDuring(120) { second ->
+                listOf(peer(HANDSHAKE, rx = 92, tx = 148L + second / interval * 32))
+            }
+            assertEquals("every $interval s", listOf(TunnelState.CONNECTED), states)
+        }
+    }
+
+    @Test
+    fun `sending without a word from the other side is fine as long as it is acknowledged`() = runTest {
+        // What a peer that has no data to send back does: an empty packet every ten seconds.
+        val f = connected()
+        f.orchestrator.onNetworkChanged(available = true)
+        val states = f.statesDuring(120) { second ->
+            listOf(peer(HANDSHAKE, rx = 92L + (second - 1) / 10 * 32, tx = 148L + second * 1_452))
+        }
+        assertEquals(listOf(TunnelState.CONNECTED), states)
+    }
+
+    @Test
+    fun `a clock that is set back does not keep a dead connection alive`() = runTest {
+        val f = Fixture(this)
+        f.clock = 10_000_000
+        f.orchestrator.start { TUNNELLED }
+        advanceUntilIdle()
+        val handshake = f.clock + 1
+        f.poll(peer(handshake, rx = 92, tx = 148))
+
+        f.clock -= 3_600_000
+        val states = f.statesDuring(30) { listOf(peer(handshake, rx = 92, tx = 148L + it * 1_452)) }
+        assertEquals(listOf(TunnelState.CONNECTED, TunnelState.WG_UP), states)
+    }
+
+    // -- several peers ----------------------------------------------------------------------------
+
+    @Test
+    fun `a peer that answers does not hide one that does not`() = runTest {
+        val f = Fixture(this)
+        f.orchestrator.start { DIRECT }
+        advanceUntilIdle()
+        f.poll(peer(0, key = "alive+peer"), peer(0, key = "dead+peer"))
+
+        val states = f.statesDuring(600) { second ->
+            listOf(
+                peer(f.clock, rx = second * 32L, tx = second * 32L, key = "alive+peer"),
+                peer(0, tx = second * 148L, key = "dead+peer"),
+            )
+        }
+        assertEquals(listOf(TunnelState.WG_UP, TunnelState.CONNECTED, TunnelState.WG_UP), states)
+        val message = f.orchestrator.lastError.value!!
+        assertTrue(message, "dead+pee" in message && "alive" !in message)
+
+        f.poll(
+            peer(f.clock, rx = 99_999, key = "alive+peer"),
+            peer(f.clock, rx = 92, tx = 99_999, key = "dead+peer"),
+        )
+        assertEquals(TunnelState.CONNECTED, f.orchestrator.state.value)
+        assertNull(f.orchestrator.lastError.value)
+    }
+
+    @Test
+    fun `a peer nothing is sent to is not broken`() = runTest {
+        val f = Fixture(this)
+        f.orchestrator.start { DIRECT }
+        advanceUntilIdle()
+        val answering = { second: Int -> peer(f.clock, rx = second * 32L, tx = second * 80L, key = "a") }
+
+        f.statesDuring(600) { listOf(answering(it), peer(0, key = "b")) }
+        assertEquals(TunnelState.CONNECTED, f.orchestrator.state.value)
+
+        // Somebody tried to reach it once, and WireGuard went on for another 90 seconds.
+        f.statesDuring(100) { listOf(answering(600 + it), peer(0, tx = it / 5 * 148L, key = "b")) }
+        assertEquals(TunnelState.WG_UP, f.orchestrator.state.value)
+        f.statesDuring(320) { listOf(answering(700 + it), peer(0, tx = 20 * 148L, key = "b")) }
+        assertEquals(TunnelState.CONNECTED, f.orchestrator.state.value)
+        assertNull(f.orchestrator.lastError.value)
+    }
+
+    // -- another network ----------------------------------------------------------------------------
+
+    @Test
+    fun `a change of network that WireGuard survives does not show`() = runTest {
+        val f = connected()
+        var rx = 92L
+        val states = f.statesDuring(60) { second ->
+            if (second == 10) f.orchestrator.onNetworkChanged(available = false)
+            if (second == 14) f.orchestrator.onNetworkChanged(available = true)
+            // Nothing arrives for a few seconds, until the server knows the new address.
+            if (second !in 10..18) rx += 1_452
+            listOf(peer(HANDSHAKE, rx = rx, tx = 148L + second * 1_452))
+        }
+        assertEquals(listOf(TunnelState.CONNECTED), states)
+
+        // Nor does one while nothing is being sent.
+        f.orchestrator.onNetworkChanged(available = true)
+        val idle = f.statesDuring(600) { listOf(peer(HANDSHAKE, rx = rx, tx = 90_000)) }
+        assertEquals(listOf(TunnelState.CONNECTED), idle)
+    }
+
+    @Test
+    fun `after a change of network it takes less silence to say so`() = runTest {
+        val f = connected()
+        f.orchestrator.onNetworkChanged(available = true)
+
+        val states = f.statesDuring(14) { listOf(peer(HANDSHAKE, rx = 92, tx = 148L + it * 1_452)) }
+        assertEquals(listOf(TunnelState.CONNECTED, TunnelState.WG_UP), states)
+        // Too early for more than "waiting": the server may well be fine.
+        assertNull(f.orchestrator.lastError.value)
+
+        f.statesDuring(16) { listOf(peer(HANDSHAKE, rx = 92, tx = 50_000L + it * 1_452)) }
+        assertEquals(TunnelOrchestrator.NO_ANSWER, f.orchestrator.lastError.value)
+    }
+
+    @Test
+    fun `without any network nothing is called connected, even if nothing can be sent`() = runTest {
+        val f = connected(DIRECT)
+        f.orchestrator.onNetworkChanged(available = false)
+        val same = { _: Int -> listOf(peer(HANDSHAKE, rx = 92, tx = 148)) }
+
+        assertEquals(listOf(TunnelState.CONNECTED), f.statesDuring(8, same))
+        assertEquals(listOf(TunnelState.CONNECTED, TunnelState.WG_UP), f.statesDuring(2, same))
+
+        f.orchestrator.onNetworkChanged(available = true)
+        f.statesDuring(4, same)
+        f.poll(peer(HANDSHAKE, rx = 1_544, tx = 1_600))
+        assertEquals(TunnelState.CONNECTED, f.orchestrator.state.value)
+    }
+
+    @Test
+    fun `a change of network starts and stops nothing`() = runTest {
+        val f = connected()
+        val before = f.calls.toList()
+
+        f.orchestrator.onNetworkChanged(available = false)
+        f.statesDuring(120) { listOf(peer(HANDSHAKE, rx = 92, tx = 148L + it * 1_452)) }
+        f.orchestrator.onNetworkChanged(available = true)
+        advanceUntilIdle()
+
+        assertEquals(before, f.calls)
     }
 
     @Test

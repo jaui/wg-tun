@@ -240,20 +240,27 @@ internal fun WsTunnelEditorCard(
             )
         }
 
-        OutlinedTextField(
-            value = form.serverUrl,
-            onValueChange = { onChange(form.copy(serverUrl = it.trim())) },
-            label = { Text("Server URL") },
-            placeholder = { Text("wss://example.org:443") },
-            singleLine = true,
-            enabled = fieldsEnabled,
-            visualTransformation = UserInfoMask,
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Uri,
-                autoCorrectEnabled = false,
-            ),
-            modifier = Modifier.fillMaxWidth().testTag(TAG_SERVER_URL),
-        )
+        // The dots of the mask are no protection if the text behind them can be copied.
+        val hasSecret = LogRedactor.mayHaveUserInfo(form.serverUrl)
+        GuardedClipboard(if (hasSecret) Copying.NONE else Copying.FREE) {
+            OutlinedTextField(
+                value = form.serverUrl,
+                onValueChange = { onChange(form.copy(serverUrl = it.trim())) },
+                label = { Text("Server URL") },
+                placeholder = { Text("wss://example.org:443") },
+                singleLine = true,
+                enabled = fieldsEnabled,
+                visualTransformation = UserInfoMask,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Uri,
+                    autoCorrectEnabled = false,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag(TAG_SERVER_URL)
+                    .then(if (hasSecret) Modifier.withoutCopying() else Modifier),
+            )
+        }
         SecretField(
             value = form.pathPrefix,
             onValueChange = { onChange(form.copy(pathPrefix = it)) },

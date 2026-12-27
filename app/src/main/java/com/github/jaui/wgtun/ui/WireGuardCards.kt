@@ -324,25 +324,27 @@ internal fun InterfaceEditorCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
         ) {
-            OutlinedTextField(
-                value = wg.privateKey,
-                onValueChange = { onChange(form.withWgForm(wg.copy(privateKey = it.trim()))) },
-                label = { Text("Private key") },
-                singleLine = true,
-                visualTransformation =
-                    if (revealKey) androidx.compose.ui.text.input.VisualTransformation.None
-                    else PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                trailingIcon = {
-                    IconButton(onClick = reveal::toggle) {
-                        Icon(
-                            if (revealKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                            contentDescription = if (revealKey) "Hide key" else "Show key",
-                        )
-                    }
-                },
-                modifier = Modifier.weight(1f).testTag(TAG_PRIVATE_KEY),
-            )
+            GuardedClipboard(Copying.MARKED) {
+                OutlinedTextField(
+                    value = wg.privateKey,
+                    onValueChange = { onChange(form.withWgForm(wg.copy(privateKey = it.trim()))) },
+                    label = { Text("Private key") },
+                    singleLine = true,
+                    visualTransformation =
+                        if (revealKey) androidx.compose.ui.text.input.VisualTransformation.None
+                        else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    trailingIcon = {
+                        IconButton(onClick = reveal::toggle) {
+                            Icon(
+                                if (revealKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = if (revealKey) "Hide key" else "Show key",
+                            )
+                        }
+                    },
+                    modifier = Modifier.weight(1f).testTag(TAG_PRIVATE_KEY),
+                )
+            }
             IconButton(
                 onClick = {
                     onChange(form.withWgForm(wg.copy(privateKey = WgConfigForm.generatePrivateKey())))
@@ -520,34 +522,36 @@ internal fun RawConfigCard(
         }
 
         if (revealed) {
-            OutlinedTextField(
-                value = text,
-                onValueChange = { onChange(form.withRawConfig(it)) },
-                label = { Text("WireGuard config") },
-                placeholder = { Text("[Interface]\nPrivateKey = ...\nAddress = ...") },
-                isError = problem != null,
-                supportingText = {
-                    when {
-                        problem != null -> Text(problem)
-                        form.wgForm == null -> Text("Not parseable into fields; kept as written.")
-                        text.isBlank() -> Text("Empty: act as transport only.")
-                        else -> Text("Looks valid.")
-                    }
-                },
-                textStyle = LocalTextStyle.current.copy(
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp,
-                ),
-                // Not that it hides anything here, but a keyboard learns nothing from it: neither
-                // the keys nor what it would take for typing errors in them.
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Password,
-                    autoCorrectEnabled = false,
-                ),
-                minLines = 4,
-                maxLines = 14,
-                modifier = Modifier.fillMaxWidth().testTag(TAG_WG_CONFIG),
-            )
+            GuardedClipboard(Copying.MARKED) {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { onChange(form.withRawConfig(it)) },
+                    label = { Text("WireGuard config") },
+                    placeholder = { Text("[Interface]\nPrivateKey = ...\nAddress = ...") },
+                    isError = problem != null,
+                    supportingText = {
+                        when {
+                            problem != null -> Text(problem)
+                            form.wgForm == null -> Text("Not parseable into fields; kept as written.")
+                            text.isBlank() -> Text("Empty: act as transport only.")
+                            else -> Text("Looks valid.")
+                        }
+                    },
+                    textStyle = LocalTextStyle.current.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                    ),
+                    // Not that it hides anything here, but a keyboard learns nothing from it: neither
+                    // the keys nor what it would take for typing errors in them.
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false,
+                    ),
+                    minLines = 4,
+                    maxLines = 14,
+                    modifier = Modifier.fillMaxWidth().testTag(TAG_WG_CONFIG),
+                )
+            }
         }
     }
 }

@@ -548,7 +548,7 @@ internal class MainViewModel(
             // Silence only when everything was taken and nothing needs explaining.
             if (result.skipped.isNotEmpty() ||
                 result.usable.size != result.tunnels.size ||
-                result.usable.any { it.wstunnel?.remarks().orEmpty().isNotEmpty() }
+                result.usable.any { it.remarks().isNotEmpty() }
             ) {
                 _importResult.value = result
             }

@@ -27,6 +27,9 @@ tools/download/
 config/
 *.conf
 !**/src/**/*.conf
+# What the app exports: all tunnels at once, and the log.
+wg-tun-export*
+wg-tun-log*
 
 # Release signing material. Committing this would hand anyone the ability to publish an
 # update that Android accepts as genuine.
@@ -42,6 +45,9 @@ wgtun-upload.properties
 
 # Built artefacts staged for hand-off; rebuildable, so not worth versioning.
 dist/
+
+# Local Syncthing data, no part of the project.
+/syncthing/
 
 # Claude Code. CLAUDE.md and the agent's local settings are working notes about this machine —
 # absolute paths, host names, the odd token pasted in while debugging. None of it is project

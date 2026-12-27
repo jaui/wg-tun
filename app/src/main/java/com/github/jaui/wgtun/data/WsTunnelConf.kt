@@ -51,44 +51,6 @@ data class WsTunnelSettings(
         mtu = mtu ?: profile.mtu,
         tunnelEnabled = tunnelEnabled ?: profile.tunnelEnabled,
     )
-
-    /**
-     * What somebody should know before using a file they were given.
-     *
-     * These settings do what they say, but they are easily overlooked in the editor and decide who
-     * gets to see the connection.
-     */
-    fun remarks(): List<String> = buildList {
-        if (tunnelEnabled != false && serverUrl != null) {
-            if (serverUrl.startsWith("ws://", ignoreCase = true)) {
-                add("connects without encryption (ws://), so anyone in between can read the path prefix")
-            } else if (tlsVerify != true) {
-                // An export leaves the line out when it is off, so a missing one says the same.
-                add("does not verify the server's TLS certificate")
-            }
-        }
-        if (!localBind.isNullOrBlank() && localBind !in LOOPBACK_NAMES) {
-            add("listens on ${shortened(localBind)}, so other devices may be able to use the tunnel")
-        }
-        if (!httpProxy.isNullOrBlank()) {
-            add("connects through the proxy ${shortened(LogRedactor.withoutUserInfo(httpProxy))}")
-        }
-        if (!remoteHost.isNullOrBlank() && remoteHost !in LOOPBACK_NAMES) {
-            add("asks the server to forward to ${shortened(remoteHost)}")
-        }
-        if (!rustLog.isNullOrBlank() && rustLog != Profile().rustLog) {
-            add("sets the log level to ${shortened(rustLog)}")
-        }
-    }
-
-    /** The file is somebody else's, and nothing limits what it has in these places. */
-    private fun shortened(value: String): String =
-        if (value.length > MAX_REMARK_VALUE) value.take(MAX_REMARK_VALUE) + "…" else value
-
-    private companion object {
-        const val MAX_REMARK_VALUE = 80
-        val LOOPBACK_NAMES = setOf(Profile.LOOPBACK, "localhost", "::1", "[::1]")
-    }
 }
 
 /**

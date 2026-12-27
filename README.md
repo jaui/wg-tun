@@ -92,11 +92,26 @@ has not been one yet, and says whether that is because nobody answered or becaus
 **The app only says *Connected* once the server has answered**, in the list, the tile and the
 notification. Everything WireGuard counts as received is authenticated, so a handshake or any
 received byte is proof; an interface that is up is not. Until then it says *Waiting for the
-server*. If the device keeps sending for half a minute without a session and without an answer, it
-says that the server does not answer — also later on, when a connection that worked stops doing
-so. The tunnel stays up meanwhile and holds the traffic back. A direct profile without
-`PersistentKeepalive` stays at *Waiting for the server* until there is something to send, because
-WireGuard does not call before that.
+server*. If the device keeps sending for half a minute without an answer, it says that the server
+does not answer — also later on, when a connection that worked stops doing so. The tunnel stays up
+meanwhile and holds the traffic back. A direct profile without `PersistentKeepalive` stays at
+*Waiting for the server* until there is something to send, because WireGuard does not call before
+that.
+
+Half a minute is enough because WireGuard acknowledges data within ten seconds, if need be with an
+empty packet, and asks for a new handshake if that does not come. Its keepalives are the exception:
+nobody has to answer those, so they do not count (`PeerWatch`). What follows from that:
+
+- **On an idle connection it takes longer** to notice that the server is gone, up to about four
+  minutes with a keepalive: it takes the next handshake to come due. Without a keepalive and
+  without traffic there is nothing to notice it by, and *Connected* stays.
+- **With several peers each one counts.** One that is being sent to and does not answer is named, and
+  the profile is not called connected, even if the others work. A peer nothing is sent to is not
+  taken for broken.
+- **After a change of network** a quarter of a minute of silence is enough to go back to *Waiting for
+  the server*, and ten seconds without any network. A change the connection survives does not show.
+
+None of this starts or stops anything, it only decides what is displayed.
 
 The counters come from `Backend.getStatistics`, polled every two seconds by `TunnelService` — not by
 `TunnelOrchestrator`, where a `delay` loop on the injected scope would keep `advanceUntilIdle()`
@@ -165,7 +180,9 @@ is trimmed to WireGuard's rules (15 characters from `[a-zA-Z0-9_=+.-]`).
 A file from somebody else can carry transport settings as well (see below). They are applied, and
 the ones that decide who gets to see the connection — a server URL without encryption (`ws://`),
 certificate verification that is off, a local bind address other devices can reach, a proxy, a
-forwarding target other than the server itself, a log level — are listed after the import.
+forwarding target other than the server itself, a log level — are listed after the import. A plain
+WireGuard config says nothing about certificates either. It is imported with verification off, as
+ever, and the list says so.
 
 | Field | Value | Why |
 |---|---|---|
@@ -198,6 +215,10 @@ a single-`.conf` and a QR-code route for one profile at a time. All of them are 
 `BiometricPrompt` — an export carries every private key, and on wg-tun also the path prefix. So is
 showing the configuration as text, which is the same thing on screen. A device without any screen
 lock has nothing to ask for and is not held up.
+
+Keys copied as text are marked as sensitive, so that Android 13 and later does not show them in its
+clipboard preview. A server URL with a user name and password in it cannot be copied from the
+editor at all, only edited and pasted over: what is hidden behind dots there would come out as text.
 
 The wstunnel settings ride along as a block of **comments** at the top of the file:
 
@@ -293,7 +314,9 @@ off by default. When a tunnel with a WireGuard config fails, for example because
 taken, the app replaces it with an interface that claims the same addresses and apps and has nobody
 at the other end. If the tunnel carries all traffic, the device is then offline until you switch
 the tunnel off, in the app, with the tile, or from the notification. The setting is read when a
-tunnel is started. While one is still starting, or being restarted, nothing is held back.
+tunnel is started. While one is still starting, or being restarted, nothing is held back. If another
+VPN app takes over in the middle of a start, that is the row below `FAILED` and not a failure: the
+block would take the VPN away from it again.
 
 Android's own *Always-on VPN* and *Block connections without VPN* are not supported: Android would
 start the app's VPN service, but no tunnel comes up from that. With the second switched on, the
@@ -458,7 +481,7 @@ and `x86_64` would require cross-compiling wstunnel from its Rust sources.
 .\gradlew.bat :app:connectedDebugAndroidTest  # the same UI tests, plus device-only ones
 ```
 
-Roughly 440 JVM tests and 170 instrumented, 158 of them the same ones. The Compose UI tests live in
+Roughly 460 JVM tests and 176 instrumented, 164 of them the same ones. The Compose UI tests live in
 `app/src/sharedTest/java` and are compiled into **both** variants, so one body of tests covers the
 fast JVM loop and the real runtime. With AGP 9 the shared directory has to be wired up via
 `sourceSets[...].kotlin.srcDir` — hanging it off `.java` is accepted silently but the tests then
@@ -615,10 +638,12 @@ appearance, and mostly generate maintenance.
 | `tunnel/WgConfigTransformer.kt` | the rewrite table above |
 | `tunnel/TunnelOrchestrator.kt` | the state machine, with no Android in it |
 | `tunnel/PeerStatistics.kt` | the counters, flattened away from the backend's own types |
+| `tunnel/PeerWatch.kt` | whether a peer answers, judged by those counters |
 | `ui/StatisticsFormat.kt` | binary units and handshake ages, testable without a screen |
 | `service/TunnelService.kt` | intents, foreground service, notification |
 | `service/GoBackendWireGuard.kt` | brings the interface up and down, on top of `VpnBackend.kt` |
 | `service/Teardown.kt` | finishes taking a tunnel down when its service is gone |
+| `service/NetworkWatch.kt` | reports a change of network, for the display only |
 | `service/TunnelTileService.kt` | quick-settings tile; what a tap does is in `TileAction.kt` |
 | `ui/MainViewModel.kt` | navigation stack, selection, editor, import and export |
 | `ui/EditorState.kt` | unsaved edits across the death of the process, minus the secrets |

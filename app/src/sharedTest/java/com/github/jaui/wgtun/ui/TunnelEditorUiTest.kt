@@ -1,9 +1,19 @@
 package com.github.jaui.wgtun.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.view.KeyEvent
+import androidx.compose.foundation.text.contextmenu.data.TextContextMenuKeys
+import androidx.compose.foundation.text.contextmenu.provider.LocalTextContextMenuToolbarProvider
+import androidx.compose.foundation.text.contextmenu.provider.TextContextMenuDataProvider
+import androidx.compose.foundation.text.contextmenu.provider.TextContextMenuProvider
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -15,13 +25,17 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyPress
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.jaui.wgtun.data.Profile
 import com.github.jaui.wgtun.ui.screen.TunnelEditorScreen
+import kotlinx.coroutines.awaitCancellation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -79,15 +93,29 @@ class TunnelEditorUiTest {
             var unlocked by remember { mutableStateOf(isNew) }
             var form by remember { mutableStateOf(initial) }
             current = { form }
-            TunnelEditorScreen(
-                form = form,
-                isNew = isNew,
-                onChange = { form = it },
-                onCancel = { cancelled = true },
-                onSave = { saved = form },
-                secretsUnlocked = unlocked,
-                onUnlockSecrets = { unlocked = confirms },
-            )
+            CompositionLocalProvider(LocalTextContextMenuToolbarProvider provides menu) {
+                TunnelEditorScreen(
+                    form = form,
+                    isNew = isNew,
+                    onChange = { form = it },
+                    onCancel = { cancelled = true },
+                    onSave = { saved = form },
+                    secretsUnlocked = unlocked,
+                    onUnlockSecrets = { unlocked = confirms },
+                )
+            }
+        }
+    }
+
+    /** Stands in for the menu above selected text, and says what it would offer right now. */
+    private val menu = object : TextContextMenuProvider {
+        private lateinit var content: TextContextMenuDataProvider
+        val offered: List<Any>
+            get() = compose.runOnIdle { content.data().components.map { it.key } }
+
+        override suspend fun showTextContextMenu(dataProvider: TextContextMenuDataProvider) {
+            content = dataProvider
+            awaitCancellation()
         }
     }
 
@@ -409,6 +437,106 @@ class TunnelEditorUiTest {
         compose.onNodeWithTag(TAG_SAVE).performClick()
         assertEquals("me:proxy-pw@proxy.example:8080", saved!!.httpProxy)
         assertEquals("wss://me:server-pw@vpn.example.net:443", saved!!.serverUrl)
+    }
+
+    private val clipboard = ApplicationProvider.getApplicationContext<Context>()
+        .getSystemService(ClipboardManager::class.java)
+
+    private fun clip(): String = clipboard.primaryClip!!.getItemAt(0).text.toString()
+
+    private fun clipIsMarked(): Boolean = clipboard.primaryClip!!.description.extras
+        ?.getBoolean("android.content.extra.IS_SENSITIVE") == true
+
+    /** Selects everything in the field, with something harmless in the clipboard. */
+    private fun selectAllIn(tag: String) {
+        clipboard.setPrimaryClip(ClipData.newPlainText("", "before"))
+        val field = compose.onNodeWithTag(tag)
+        val focused = field.fetchSemanticsNode().config.getOrElse(SemanticsProperties.Focused) { false }
+        if (!focused) field.performScrollTo().performClick()
+        val length = field.fetchSemanticsNode().config[SemanticsProperties.EditableText].length
+        field.performSemanticsAction(SemanticsActions.SetSelection) { it(0, length, false) }
+        compose.waitForIdle()
+    }
+
+    /** Copy and paste have keys of their own. Robolectric takes Ctrl+C for a typed "c". */
+    private fun press(tag: String, keyCode: Int, meta: Int = 0) {
+        for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+            val event = KeyEvent(0, 0, action, keyCode, 0, meta)
+            compose.onNodeWithTag(tag).performKeyPress(androidx.compose.ui.input.key.KeyEvent(event))
+        }
+        compose.waitForIdle()
+    }
+
+    @Test
+    fun `the password behind the dots in the server URL cannot be copied`() {
+        val url = "wss://me:server-pw@vpn.example.net:443"
+        show(FormState.from(PROFILE.copy(serverUrl = url)))
+
+        selectAllIn(TAG_SERVER_URL)
+        assertTrue("${menu.offered}", TextContextMenuKeys.PasteKey in menu.offered)
+        assertFalse("${menu.offered}", TextContextMenuKeys.CopyKey in menu.offered)
+        assertFalse("${menu.offered}", TextContextMenuKeys.CutKey in menu.offered)
+
+        compose.onNodeWithTag(TAG_SERVER_URL).performSemanticsAction(SemanticsActions.CopyText)
+        compose.waitForIdle()
+        assertEquals("before", clip())
+        for ((key, meta) in listOf(
+            KeyEvent.KEYCODE_COPY to 0,
+            KeyEvent.KEYCODE_CUT to 0,
+            KeyEvent.KEYCODE_C to KeyEvent.META_CTRL_ON,
+            KeyEvent.KEYCODE_X to KeyEvent.META_CTRL_ON,
+            KeyEvent.KEYCODE_INSERT to KeyEvent.META_CTRL_ON,
+            KeyEvent.KEYCODE_FORWARD_DEL to KeyEvent.META_SHIFT_ON,
+        )) {
+            selectAllIn(TAG_SERVER_URL)
+            press(TAG_SERVER_URL, key, meta)
+            assertEquals("before", clip())
+            assertEquals("cut without a way to get it back", url, current().serverUrl)
+        }
+    }
+
+    @Test
+    fun `a server URL with a password can still be edited and pasted over`() {
+        show(FormState.from(PROFILE.copy(serverUrl = "wss://me:server-pw@vpn.example.net:443")))
+        val field = compose.onNodeWithTag(TAG_SERVER_URL)
+
+        // The cursor is where it seems to be, dots or not.
+        field.performScrollTo().performClick()
+        field.performSemanticsAction(SemanticsActions.SetSelection) { it(8, 8, false) }
+        field.performTextInput("2")
+        assertEquals("wss://me2:server-pw@vpn.example.net:443", current().serverUrl)
+
+        selectAllIn(TAG_SERVER_URL)
+        clipboard.setPrimaryClip(ClipData.newPlainText("", "wss://you:other-pw@example.org"))
+        press(TAG_SERVER_URL, KeyEvent.KEYCODE_PASTE)
+        assertEquals("wss://you:other-pw@example.org", current().serverUrl)
+    }
+
+    @Test
+    fun `a server URL without a password is copied as ever`() {
+        show()
+        selectAllIn(TAG_SERVER_URL)
+        assertTrue("${menu.offered}", TextContextMenuKeys.CopyKey in menu.offered)
+
+        press(TAG_SERVER_URL, KeyEvent.KEYCODE_COPY)
+        assertEquals("wss://vpn.example.net:443", clip())
+        assertFalse(clipIsMarked())
+    }
+
+    @Test
+    fun `keys copied from the editor are marked as secret`() {
+        show(isNew = true)
+        compose.onNodeWithTag(TAG_RAW_CONFIG_REVEAL).performScrollTo().performClick()
+        selectAllIn(TAG_WG_CONFIG)
+        press(TAG_WG_CONFIG, KeyEvent.KEYCODE_COPY)
+        assertEquals(CONF, clip())
+        assertTrue("the raw text", clipIsMarked())
+
+        compose.onNodeWithContentDescription("Show key").performScrollTo().performClick()
+        selectAllIn(TAG_PRIVATE_KEY)
+        press(TAG_PRIVATE_KEY, KeyEvent.KEYCODE_COPY)
+        assertEquals(PRIVATE_KEY, clip())
+        assertTrue("the private key", clipIsMarked())
     }
 
     @Test

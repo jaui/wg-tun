@@ -141,6 +141,7 @@ class TunnelService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var profiles: ProfileRepository
     private lateinit var orchestrator: TunnelOrchestrator
+    private lateinit var networkWatch: NetworkWatch
 
     /** Constructed lazily — instantiating it loads the wireguard-go native library. */
     private val backend: GoBackend by lazy { GoBackend(this) }
@@ -182,6 +183,7 @@ class TunnelService : Service() {
                 }
             }
         }
+        networkWatch = NetworkWatch(this, orchestrator::onNetworkChanged).apply { start() }
         TunnelNotification.createChannel(this)
         mirrorOrchestratorState()
     }
@@ -305,6 +307,7 @@ class TunnelService : Service() {
     override fun onDestroy() {
         // Android has just removed the notification, and it is not to come back.
         synchronized(notificationLock) { foregrounded = false }
+        networkWatch.stop()
         teardown.run {
             orchestrator.shutdown()
             // Explicitly, not via the mirror: cancelling the scope below can outrun the collector,

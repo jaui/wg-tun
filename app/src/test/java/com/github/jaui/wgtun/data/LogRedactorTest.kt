@@ -84,6 +84,18 @@ class LogRedactorTest {
     }
 
     @Test
+    fun `credentials are recognised while they are being typed, and a port is not one`() {
+        listOf(
+            "wss://user:g", "wss://user:geheim", "user:geheim", "wss://user:12ab", "wss://user:123456",
+            "wss://user:pa/ss", "wss://user:pa]ss", "wss://user:pw@", "wss://user:pw@host:443", "wss://token@host",
+        ).forEach { assertTrue(it, LogRedactor.mayHaveUserInfo(it)) }
+        listOf(
+            "", "w", "wss:", "wss:/", "wss://", "wss://host", "wss://host:", "wss://host:4",
+            "wss://host:443", "wss://host:443/path", "wss://host/a:b", "ws://[fe80::1]", "wss://[::1]:443",
+        ).forEach { assertFalse(it, LogRedactor.mayHaveUserInfo(it)) }
+    }
+
+    @Test
     fun `an encoded password is hidden after wstunnel has decoded it`() {
         val decoded = "user:prox@pass"
         assertHidden(

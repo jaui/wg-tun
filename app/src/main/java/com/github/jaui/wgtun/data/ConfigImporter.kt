@@ -75,6 +75,47 @@ data class ImportedTunnel(
         // A config wstunnel cannot carry lands as a direct profile, whatever the block says.
         return applied.copy(tunnelEnabled = applied.tunnelEnabled && tunnellable)
     }
+
+    /**
+     * What somebody should know before using a file they were given.
+     *
+     * These settings do what they say, but they are easily overlooked in the editor and decide who
+     * gets to see the connection. Taken from the finished profile and not from the file: a plain
+     * WireGuard config says nothing about certificates, and is imported without checking them.
+     */
+    fun remarks(): List<String> = with(toProfile()) {
+        buildList {
+            if (tunnelEnabled && isUnencrypted) {
+                add("connects without encryption (ws://), so anyone in between can read the path prefix")
+            } else if (tunnelEnabled && !tlsVerify) {
+                add(
+                    "does not verify the server's TLS certificate, so anyone in between can read " +
+                        "the path prefix. The switch for that is in the editor"
+                )
+            }
+            if (localBind.isNotBlank() && localBind !in LOOPBACK_NAMES) {
+                add("listens on ${shortened(localBind)}, so other devices may be able to use the tunnel")
+            }
+            if (httpProxy.isNotBlank()) {
+                add("connects through the proxy ${shortened(LogRedactor.withoutUserInfo(httpProxy))}")
+            }
+            if (remoteHost.isNotBlank() && remoteHost !in LOOPBACK_NAMES) {
+                add("asks the server to forward to ${shortened(remoteHost)}")
+            }
+            if (rustLog.isNotBlank() && rustLog != Profile().rustLog) {
+                add("sets the log level to ${shortened(rustLog)}")
+            }
+        }
+    }
+
+    /** The file is somebody else's, and nothing limits what it has in these places. */
+    private fun shortened(value: String): String =
+        if (value.length > MAX_REMARK_VALUE) value.take(MAX_REMARK_VALUE) + "…" else value
+
+    private companion object {
+        const val MAX_REMARK_VALUE = 80
+        val LOOPBACK_NAMES = setOf(Profile.LOOPBACK, "localhost", "::1", "[::1]")
+    }
 }
 
 data class ImportResult(

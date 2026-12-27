@@ -87,7 +87,15 @@ interface WireGuard {
 }
 
 /** A failure whose message is meant for the user rather than for a log. */
-class TunnelException(message: String) : Exception(message)
+open class TunnelException(message: String) : Exception(message)
+
+/**
+ * Android took the VPN away while it was being set up, usually to give it to another app.
+ *
+ * Apart from every other failure because the VPN is not ours any more: bringing up anything after
+ * this, a block included, would take it away from whoever has it now.
+ */
+class VpnLostException(message: String) : TunnelException(message)
 
 /**
  * Owns the tunnel's startup order, its state machine and its reconnect loop.
@@ -140,15 +148,10 @@ class TunnelOrchestrator(
         const val STATISTICS_INTERVAL_MS = 2_000L
 
         /**
-         * After how many polls without an answer to say so. Half a minute.
-         *
-         * Polls and not a time on the clock: a phone that slept for an hour has not been waiting
-         * for that hour, and would otherwise report every wake-up as an outage.
+         * How many polls the device has to be without a network for that to mean anything. Ten
+         * seconds: between Wi-Fi and mobile data there is often none for a moment.
          */
-        const val UNANSWERED_POLLS = 15
-
-        /** How long WireGuard goes on using a session. A handshake older than that is history. */
-        private const val SESSION_MS = 180_000L
+        private const val OFFLINE_POLLS = 5
 
         /** For connecting and shaking hands, on top of the pause wstunnel makes in between. */
         private const val ATTEMPT_MS = 20_000L
@@ -156,6 +159,13 @@ class TunnelOrchestrator(
         const val NO_ANSWER = "The server does not answer, so nothing gets through. Traffic meant " +
             "for the tunnel is held back, not sent around it. Check the server and the keys in " +
             "this profile."
+
+        /** Another peer does answer, so it is not all of the traffic. */
+        fun noAnswerFrom(publicKeys: List<String>): String {
+            val names = publicKeys.joinToString(", ") { it.take(8) + "…" }
+            return "No answer from peer $names, so nothing gets through to it. Traffic meant for " +
+                "it is held back, not sent around it. Check its endpoint and keys in this profile."
+        }
     }
 
     private val _state = MutableStateFlow(TunnelState.IDLE)
@@ -214,13 +224,11 @@ class TunnelOrchestrator(
         /** Only what arrives after this proves that the server can be reached. */
         var doubtedAt = 0L
 
-        // As of the last poll of the peer counters, summed up over all peers.
-        var lastHandshake = 0L
-        var lastRx: Long? = null
-        var lastTx: Long? = null
+        /** By public key. Each on its own: one that answers says nothing about another. */
+        val peers = mutableMapOf<String, PeerWatch>()
 
-        /** Polls since WireGuard began to call without an answer, or null if it does not. */
-        var unanswered: Int? = null
+        /** What was last reported about peers that do not answer. */
+        var noAnswer: String? = null
 
         /** Set before the attempt, not after: a cancelled `up` may have left an interface. */
         var wireGuardTouched = false
@@ -238,6 +246,9 @@ class TunnelOrchestrator(
 
     private val lock = Any()
     private var current: Run? = null
+
+    /** Polls since the device lost its network, or null if it has one. Guarded by [lock]. */
+    private var offlinePolls: Int? = null
 
     /**
      * Per-peer counters right now, or empty when WireGuard is not up.
@@ -266,50 +277,82 @@ class TunnelOrchestrator(
     /**
      * Decides from the peer counters whether the server can be reached. Called with [lock] held.
      *
-     * Everything WireGuard counts as received has been authenticated, so any of it is proof, a
-     * new handshake as much as a byte. Silence proves nothing by itself: without a keepalive and
-     * without traffic WireGuard has no reason to say a word. It only means something once the
-     * device is sending and there is no session the server could be using.
+     * Connected takes a peer that has answered and none that is being asked in vain. With several
+     * peers the one that answers may be a side road, while the one all other traffic goes to is
+     * gone.
      */
     private fun judge(run: Run, statistics: List<PeerStatistics>) {
-        val handshake = statistics.maxOf { it.latestHandshakeEpochMillis }
-        val rx = statistics.sumOf { it.rxBytes }
-        val tx = statistics.sumOf { it.txBytes }
-        val heard = (handshake > run.doubtedAt && handshake != run.lastHandshake) ||
-            run.lastRx?.let { rx > it } == true
-        val hasSession = handshake > 0 && now() - handshake <= SESSION_MS
-        val calling = run.lastTx?.let { tx > it } == true && !hasSession
-        run.lastHandshake = handshake
-        run.lastRx = rx
-        run.lastTx = tx
-        if (_state.value != TunnelState.WG_UP && _state.value != TunnelState.CONNECTED) return
+        val isUp = _state.value == TunnelState.WG_UP || _state.value == TunnelState.CONNECTED
+        var heard = false
+        for (peer in statistics) {
+            val watch = run.peers.getOrPut(peer.publicKey) { PeerWatch() }
+            if (!isUp) watch.skip(peer) else if (watch.observe(peer, run.doubtedAt)) heard = true
+        }
+        if (!isUp) return
 
         if (heard) {
-            run.unanswered = null
             // wstunnel itself says nothing when a connection it kept retrying finally succeeds.
             run.problemAt = null
             run.refusal = null
             run.backoffMs = backoffStartMs
+        }
+        val silent = run.peers.filterValues { it.isSilent }
+        if (silent.isNotEmpty()) {
+            _state.value = TunnelState.WG_UP
+            if (silent.values.any { it.unanswered >= PeerWatch.UNANSWERED_POLLS }) {
+                reportSilence(run, silent.keys.toList())
+            }
+        } else if (run.peers.values.any { it.hasAnswered }) {
             _lastError.value = null
             _state.value = TunnelState.CONNECTED
-        } else if (calling || run.unanswered != null) {
-            val polls = (run.unanswered ?: 0) + 1
-            run.unanswered = polls
-            if (polls < UNANSWERED_POLLS) return
-            _state.value = TunnelState.WG_UP
-            // Whatever is already there is more precise.
-            if (_lastError.value == null) {
-                log("no answer from the server")
-                _lastError.value = NO_ANSWER
-            }
+        }
+        judgeNetwork(run, heard)
+    }
+
+    private fun reportSilence(run: Run, silent: List<String>) {
+        val message =
+            if (run.peers.values.any { it.hasAnswered }) noAnswerFrom(silent) else NO_ANSWER
+        val shown = _lastError.value
+        // Whatever else is already there is more precise.
+        if (shown == message || (shown != null && shown != run.noAnswer)) return
+        log(if (message == NO_ANSWER) "no answer from the server" else message)
+        run.noAnswer = message
+        _lastError.value = message
+    }
+
+    /**
+     * Without a network nothing can be sent directly, so nothing goes unanswered either.
+     *
+     * Hearing from the server all the same means that it is reached in some way Android does not
+     * count as a network, or that the last packet has only just been counted.
+     */
+    private fun judgeNetwork(run: Run, heard: Boolean) {
+        val polls = offlinePolls ?: return
+        offlinePolls = if (heard) 0 else polls + 1
+        if (polls + 1 >= OFFLINE_POLLS && !heard && _state.value == TunnelState.CONNECTED) doubt(run)
+    }
+
+    /**
+     * To be called when the device gets or loses a network the tunnel can run over.
+     *
+     * No reason to take "connected" back by itself, since WireGuard and wstunnel usually carry on
+     * within a second. But if there is no answer now, it takes less time to believe it.
+     *
+     * Only for what is displayed: nothing is started or stopped because of it.
+     *
+     * @param available whether there still is a network
+     */
+    fun onNetworkChanged(available: Boolean) {
+        synchronized(lock) {
+            offlinePolls = if (available) null else offlinePolls ?: 0
+            current?.peers?.values?.forEach { it.onNetworkChanged() }
         }
     }
 
     /** What got through so far says nothing about now. Called with [lock] held. */
     private fun doubt(run: Run) {
         run.doubtedAt = now()
-        run.lastRx = null
-        run.unanswered = null
+        run.peers.values.forEach { it.doubt() }
         if (_state.value == TunnelState.CONNECTED) _state.value = TunnelState.WG_UP
     }
 
@@ -492,7 +535,7 @@ class TunnelOrchestrator(
         } catch (e: CancellationException) {
             throw e
         } catch (e: TunnelException) {
-            fail(run, e.message ?: "WireGuard failed to start.")
+            fail(run, e.message ?: "WireGuard failed to start.", mayBlock = e !is VpnLostException)
             return
         } catch (e: Exception) {
             fail(run, "WireGuard failed to start: ${e.message}")

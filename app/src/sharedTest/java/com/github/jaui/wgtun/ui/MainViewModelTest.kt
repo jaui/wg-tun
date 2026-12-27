@@ -280,7 +280,18 @@ class MainViewModelTest {
         assertFalse(saved.tlsVerify)
         // A single import is almost always meant to be used right away.
         assertEquals(Screen.Detail(saved.id), await(vm.screen) { it is Screen.Detail })
-        // No dialog: everything went in and there is nothing to explain.
+        // Which has to be said, although the file did not.
+        val remark = await(vm.importResult) { it != null }!!.usable.single().remarks().single()
+        assertTrue(remark, "certificate" in remark)
+    }
+
+    @Test
+    fun `an import with nothing to explain raises no dialog`() = runTest {
+        val vm = model()
+
+        vm.importText("# [WSTunnel]\n# Name = own\n# TlsVerify = true\n\n" + conf())
+
+        await(vm.screen) { it is Screen.Detail }
         assertNull(vm.importResult.value)
     }
 
@@ -601,6 +612,23 @@ class MainViewModelTest {
         assertEquals("stored-prefix", after.pathPrefix)
         val notice = await(restored.message) { it != null }!!.text
         assertTrue(notice, "path prefix, HTTP proxy." in notice)
+    }
+
+    @Test
+    fun `a password in the server URL is not saved before its at sign is typed either`() = runTest {
+        val id = repository.save(Profile(name = "home", serverUrl = "wss://a.b:443"))
+        val vm = model()
+        vm.openEditor(id)
+        await(vm.screen) { it is Screen.Editor }
+
+        vm.updateEditorForm(vm.editorForm.value!!.copy(serverUrl = "wss://me:typed-pw"))
+        val everything = savedState.keys().joinToString { "$it=${flatten(savedState.get<Any>(it))}" }
+        assertFalse(everything, "typed-pw" in everything)
+
+        val restored = model()
+        assertEquals("wss://a.b:443", await(restored.editorForm) { it != null }!!.serverUrl)
+        val notice = await(restored.message) { it != null }!!.text
+        assertTrue(notice, "server URL." in notice)
     }
 
     private fun flatten(value: Any?): String = when (value) {

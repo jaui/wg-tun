@@ -245,10 +245,9 @@ class ConfigImporterTest {
 
     @Test
     fun `settings that decide who sees the connection are pointed out`() {
-        val block = "# [WSTunnel]\n# Name = gift\n# LocalBind = 0.0.0.0\n" +
+        val block = "# [WSTunnel]\n# Name = gift\n# TlsVerify = true\n# LocalBind = 0.0.0.0\n" +
             "# HttpProxy = me:pw@proxy.example:8080\n# RemoteHost = 10.9.9.9\n# RustLog = trace\n\n"
-        val remarks = import(zipOf("gift.conf" to block + conf())).usable.single()
-            .wstunnel!!.remarks()
+        val remarks = import(zipOf("gift.conf" to block + conf())).usable.single().remarks()
 
         assertEquals(4, remarks.size)
         listOf("0.0.0.0", "proxy.example:8080", "10.9.9.9", "trace").forEachIndexed { i, value ->
@@ -260,7 +259,7 @@ class ConfigImporterTest {
             "# [WSTunnel]\n# Name = own\n# ServerUrl = wss://a.b:443\n# TlsVerify = true\n\n" + conf()
         assertEquals(
             emptyList<String>(),
-            import(zipOf("own.conf" to harmless)).usable.single().wstunnel!!.remarks(),
+            import(zipOf("own.conf" to harmless)).usable.single().remarks(),
         )
     }
 
@@ -292,9 +291,9 @@ class ConfigImporterTest {
 
     @Test
     fun `a proxy password with a slash in it is kept out of the remarks`() {
-        val block = "# [WSTunnel]\n# Name = x\n# HttpProxy = me:pa/ss@proxy.example:8080\n\n"
-        val remark = import((block + conf()).toByteArray()).usable.single()
-            .wstunnel!!.remarks().single()
+        val block = "# [WSTunnel]\n# Name = x\n# TlsVerify = true\n" +
+            "# HttpProxy = me:pa/ss@proxy.example:8080\n\n"
+        val remark = import((block + conf()).toByteArray()).usable.single().remarks().single()
         assertFalse(remark, "pa/ss" in remark)
         assertTrue(remark, "proxy.example:8080" in remark)
     }
@@ -303,7 +302,7 @@ class ConfigImporterTest {
     fun `a connection without encryption or without a check of the server is pointed out`() {
         fun remarks(vararg lines: String): List<String> {
             val block = lines.joinToString("", "# [WSTunnel]\n# Name = x\n", "\n") { "# $it\n" }
-            return import((block + conf()).toByteArray(), "x.conf").usable.single().wstunnel!!.remarks()
+            return import((block + conf()).toByteArray(), "x.conf").usable.single().remarks()
         }
 
         val plain = remarks("ServerUrl = ws://a.b:80", "TlsVerify = true").single()
@@ -312,6 +311,18 @@ class ConfigImporterTest {
         listOf(remarks("ServerUrl = wss://a.b:443", "TlsVerify = false"), remarks("ServerUrl = wss://a.b:443"))
             .forEach { assertTrue("$it", "certificate" in it.single()) }
         assertEquals(emptyList<String>(), remarks("ServerUrl = ws://a.b:80", "TunnelEnabled = false"))
+        assertTrue("certificate" in remarks("PathPrefix = secret").single())
+    }
+
+    @Test
+    fun `a plain WireGuard config is imported without a check of the server, and says so`() {
+        val plain = import(conf().toByteArray(), "x.conf").usable.single()
+        assertFalse("the setting itself is not touched", plain.toProfile().tlsVerify)
+        assertTrue("certificate" in plain.remarks().single())
+
+        // Goes straight to its own endpoint, so there is no certificate to check.
+        val secondPeer = "\n[Peer]\nPublicKey = $PUBLIC_KEY\nAllowedIPs = 10.45.0.0/24\n"
+        assertEquals(emptyList<String>(), import((conf() + secondPeer).toByteArray(), "x.conf").usable.single().remarks())
     }
 
     @Test
